@@ -36,7 +36,7 @@
 			<span class="toolbar-label" id="sort-label">Sort</span>
 			<div class="seg" id="sort-seg" role="group" aria-labelledby="sort-label">
 				<button class="seg-btn" type="button" data-sort="quota" title="Highest % left first">Most left</button>
-				<button class="seg-btn" type="button" data-sort="runout" title="Accounts on pace to run out before the refill first, then lowest % left">Runs out first</button>
+				<button class="seg-btn" type="button" data-sort="use" title="Accounts with the most tokens that would expire unused first, then highest % left">Use first</button>
 				<button class="seg-btn" type="button" data-sort="recent" title="Accounts in use first, then by last use">Recently used</button>
 				<button class="seg-btn" type="button" data-sort="name" title="Alphabetical">Name</button>
 			</div>
@@ -52,9 +52,9 @@
 <main id="tab-add" class="panel" role="tabpanel" aria-labelledby="tab-btn-add" hidden>
 	<div class="card">
 		<ol class="steps">
-			<li>Click <b>Start sign-in</b> — the page opens in your browser.</li>
-			<li>If that browser already has this account signed in, use a <b>private window</b> instead.</li>
-			<li>Accounts with a plan connect to T3 Code automatically.</li>
+			<li>Click <b>Start sign-in</b>. The sign-in page opens in your browser.</li>
+			<li id="login-step-private">If that browser is signed in to a different Z.AI account, open the link in a private window instead.</li>
+			<li>Accounts with a plan connect to T3 Code on their own. You can turn that off in Settings.</li>
 		</ol>
 		<div class="btn-row">
 			<button class="btn btn-primary" id="login-start" type="button">Start sign-in</button>
@@ -71,11 +71,11 @@
 		</div>
 		<div class="btn-row"><button class="btn" id="login-cancel" type="button" hidden>Cancel</button></div>
 	</div>
-	<p class="hint">Each account has its own sign-in; subagents, skills and plugins are shared with every account.</p>
+	<p class="hint">Every account uses your subagents, skills and plugins. Only the sign-in is separate.</p>
 </main>
 
 <main id="tab-connect" class="panel" role="tabpanel" aria-labelledby="tab-btn-connect" hidden>
-	<p class="hint">Accounts with a plan connect when added; otherwise press <b>Connect to T3 Code</b>. T3 Code lists each one as “ZCode · name” in its model menu — picking that provider in a chat moves the chat to that account.</p>
+	<p class="hint">Accounts with a plan connect when you add them. For any other account, press <b>Connect to T3 Code</b>. Each one shows up in T3 Code's model menu as "ZCode · name". Pick it in a chat to move that chat to the account.</p>
 	<div class="acct-list" id="connect-list"></div>
 </main>
 

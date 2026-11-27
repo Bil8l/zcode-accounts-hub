@@ -1,5 +1,5 @@
 /**
- * t3-connect.mjs — adds/removes a ZCode account as its own T3 Code provider by
+ * t3-connect.mjs: adds/removes a ZCode account as its own T3 Code provider by
  * editing T3's settings.json (~/.t3/userdata/settings.json).
  *
  * Why editing the file is safe (verified in T3's server code): the server
@@ -81,7 +81,7 @@ function writeSettings(mutate) {
 	writeFileSync(tmp, JSON.stringify(json, null, 2) + "\n", "utf8");
 	JSON.parse(readFileSync(tmp, "utf8"));
 	// T3 may have saved in between: start over rather than overwrite its change.
-	if (statSync(T3_SETTINGS).mtimeMs !== mtimeMs) throw new Error("T3 Code changed its settings at the same moment — try again");
+	if (statSync(T3_SETTINGS).mtimeMs !== mtimeMs) throw new Error("T3 Code saved its settings at the same moment. Try again.");
 	if (!existsSync(BACKUP)) copyFileSync(T3_SETTINGS, BACKUP);
 	renameSync(tmp, T3_SETTINGS);
 }
