@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ZCode Accounts: remaining quota of several accounts">
+  <defs>
+    <linearGradient id="zca-tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5a8df8"/>
+      <stop offset=".55" stop-color="#2f62de"/>
+      <stop offset="1" stop-color="#1f46c2"/>
+    </linearGradient>
+    <radialGradient id="zca-sheen" cx=".3" cy=".22" r=".9">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".22"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#zca-tile)"/>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#zca-sheen)"/>
+  <!-- quota bars: one bar per account, height = quota remaining (ok / mid / low) -->
+  <g id="zca-bars">
+    <rect x="50" y="72" width="40" height="112" rx="20" fill="#43d68b"/>
+    <rect x="108" y="108" width="40" height="76" rx="20" fill="#ffb838"/>
+    <rect x="166" y="136" width="40" height="48" rx="20" fill="#f5544d"/>
+  </g>
+</svg>
