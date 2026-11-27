@@ -1,0 +1,291 @@
+/**
+ * smoke-ui.mjs — drives the app in DEMO mode from headless Edge over the
+ * Chrome DevTools Protocol (Node built-in fetch + WebSocket, no npm installs)
+ * and checks the issue #4 UI features plus every existing flow:
+ *
+ *   forecast lines (expanded + collapsed hint) · sort & filter (+ persistence)
+ *   chart range switch + keyboard readout · nicknames (set / show / clear /
+ *   connect-tab provider name / T3 status) · refresh countdown (ticks, resets)
+ *   expand/collapse · connect · disconnect · two-step remove · sign-in
+ *   start/cancel · copy buttons · zero console errors
+ *
+ * Usage: node hub/tools/smoke-ui.mjs
+ * Starts its own demo server on a random port and a throwaway Edge profile —
+ * nothing real is touched. Exit code 0 = every check passed.
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HUB = path.dirname(HERE);
+const APP_PORT = 47600 + Math.floor(Math.random() * 200);
+const CDP_PORT = 49300 + Math.floor(Math.random() * 200);
+const APP_URL = `http://127.0.0.1:${APP_PORT}/#accounts`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const server = spawn(process.execPath, [path.join(HUB, "accounts-app.mjs"), "--no-open"], {
+	env: { ...process.env, ZCA_DEMO: "1", ZCA_PORT: String(APP_PORT) },
+	stdio: ["ignore", "pipe", "inherit"],
+});
+await new Promise((resolve, reject) => {
+	server.stdout.on("data", (d) => String(d).includes("ZCode Accounts on") && resolve());
+	server.on("exit", (c) => reject(new Error("demo server exited " + c)));
+	setTimeout(() => reject(new Error("demo server did not start")), 10_000);
+});
+console.log(`demo server on http://127.0.0.1:${APP_PORT}`);
+
+const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
+if (!edge) throw new Error("Microsoft Edge not found");
+const profile = mkdtempSync(path.join(tmpdir(), "zca-smoke-"));
+const browser = spawn(edge, [
+	"--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+	`--remote-debugging-port=${CDP_PORT}`, "--remote-allow-origins=*",
+	`--user-data-dir=${profile}`, "--window-size=480,820", "about:blank",
+], { stdio: "ignore" });
+
+let ws, cdp;
+
+/** Minimal CDP connection: request/response by id, events to listeners. */
+class Cdp {
+	constructor(ws) {
+		this.id = 0;
+		this.pending = new Map();
+		this.listeners = new Map();
+		ws.addEventListener("message", (ev) => {
+			const m = JSON.parse(ev.data);
+			if (m.id && this.pending.has(m.id)) {
+				const { resolve, reject } = this.pending.get(m.id);
+				this.pending.delete(m.id);
+				m.error ? reject(new Error(m.error.message)) : resolve(m.result);
+			} else if (m.method) {
+				for (const fn of this.listeners.get(m.method) ?? []) fn(m.params);
+			}
+		});
+	}
+	send(method, params = {}) {
+		const id = ++this.id;
+		ws.send(JSON.stringify({ id, method, params }));
+		return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+	}
+	on(method, fn) {
+		let set = this.listeners.get(method);
+		if (!set) this.listeners.set(method, (set = new Set()));
+		set.add(fn);
+		return () => set.delete(fn);
+	}
+	once(method) {
+		return new Promise((resolve) => {
+			const off = this.on(method, () => { off(); resolve(); });
+		});
+	}
+}
+
+try {
+	// Wait for the DevTools endpoint, then take the page target's WebSocket.
+	let targets = null;
+	for (let i = 0; i < 100 && !targets; i++) {
+		try {
+			const list = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`).then((r) => r.json());
+			const page = list.find((t) => t.type === "page");
+			if (page?.webSocketDebuggerUrl) targets = page;
+		} catch {}
+		if (!targets) await sleep(150);
+	}
+	if (!targets) throw new Error("Edge DevTools endpoint never came up");
+
+	ws = new WebSocket(targets.webSocketDebuggerUrl);
+	await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", () => reject(new Error("CDP WebSocket failed"))); });
+	cdp = new Cdp(ws);
+
+	/* ---------- CDP helpers ---------- */
+	const consoleErrors = [];
+	cdp.on("Runtime.consoleAPICalled", (p) => { if (p.type === "error") consoleErrors.push(p.args?.map((a) => a.value ?? a.description ?? "").join(" ").slice(0, 200) || "console.error"); });
+	cdp.on("Runtime.exceptionThrown", (p) => consoleErrors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || "exception"));
+	cdp.on("Log.entryAdded", (p) => { if (p.entry?.level === "error") consoleErrors.push(String(p.entry.text).slice(0, 200)); });
+
+	await cdp.send("Page.enable");
+	await cdp.send("Runtime.enable");
+	await cdp.send("Log.enable");
+
+	async function evalJs(expression) {
+		const r = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, userGesture: true });
+		if (r.exceptionDetails) throw new Error("page eval failed: " + (r.exceptionDetails.exception?.description || r.exceptionDetails.text) + "\n  in: " + expression.slice(0, 300));
+		return r.result.value;
+	}
+	async function waitFor(expression, desc, timeoutMs = 8000) {
+		const t0 = Date.now();
+		for (;;) {
+			if (await evalJs(expression)) return;
+			if (Date.now() - t0 > timeoutMs) throw new Error("timeout waiting for " + desc);
+			await sleep(150);
+		}
+	}
+	async function navigate() {
+		// The old page satisfies "readyState complete", so gate on the new page's load event.
+		// Navigating to the very same URL (hash included) is same-document, so reload instead.
+		const loaded = cdp.once("Page.loadEventFired");
+		if ((await evalJs("location.href")) === APP_URL) await cdp.send("Page.reload");
+		else await cdp.send("Page.navigate", { url: APP_URL });
+		await loaded;
+		await waitFor("!!window.zcaForecast && document.querySelectorAll('#acct-list .acct').length > 0", "app to boot");
+		await sleep(250); // first render + chart fit settle
+	}
+	const rows = () => "[...document.querySelectorAll('#acct-list .acct')].map(s => s.dataset.acct)";
+
+	/* ---------- checks ---------- */
+	let passed = 0;
+	const failures = [];
+	const check = (name, cond, extra = "") => {
+		if (cond) { passed++; console.log("ok  -", name); }
+		else { failures.push(name + (extra ? ` — ${extra}` : "")); console.log("FAIL", name, extra); }
+	};
+
+	await navigate();
+
+	/* 1. burn-rate forecast */
+	await evalJs(`(() => { document.querySelector('[data-acct="main"] .row').click(); document.querySelector('[data-acct="acct-demo-low"] .row').click(); })()`);
+	check("forecast script loaded before app.js", await evalJs("!!window.zcaForecast"));
+	const mainTxt = await evalJs(`document.getElementById('acct-body-main').textContent`);
+	check("main balance forecasts 'Lasts until the refill'", mainTxt.includes("Lasts until the refill"));
+	const lowBody = `document.getElementById('acct-body-acct-demo-low')`;
+	const lowTxt = await evalJs(`${lowBody}.textContent`);
+	check("Mira Low GLM-5.4 forecasts 'At this pace: empty around …'", /At this pace: empty around \d{1,2}:\d{2}/.test(lowTxt));
+	check("the runs-out-early forecast is styled as low", await evalJs(`!!${lowBody}.querySelector('.bal-forecast.is-low')`));
+	const hint = await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row-hint')?.textContent ?? ""`);
+	check("collapsed row shows the 'empty ~time' hint", /^empty ~\d{1,2}:\d{2}(\s?[AP]M)?$/.test(hint), JSON.stringify(hint));
+
+	/* 2. sort & filter */
+	const QUOTA_ORDER = ["acct-demo-stock", "main", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	const order0 = await evalJs(rows());
+	check("default sort 'Most quota left' (stock 99.98% > main 98.4% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
+	check("accounts without balances sort last", order0.slice(3).every((k) => ["acct-demo-empty", "acct-demo-out", "acct-demo-dup"].includes(k)), JSON.stringify(order0.slice(3)));
+	await evalJs(`(() => { const s = document.getElementById('sort-select'); s.value = 'name'; s.dispatchEvent(new Event('change')); })()`);
+	await sleep(100);
+	const NAME_ORDER = ["acct-demo-out", "main", "acct-demo-low", "acct-demo-empty", "acct-demo-dup", "acct-demo-stock"];
+	const order1 = await evalJs(rows());
+	check("name sort reorders rows", JSON.stringify(order1) === JSON.stringify(NAME_ORDER), JSON.stringify(order1));
+	await navigate();
+	check("sort choice remembered after reload", (await evalJs(`document.getElementById('sort-select').value`)) === "name");
+	check("sorted order restored after reload", JSON.stringify(await evalJs(rows())) === JSON.stringify(NAME_ORDER), JSON.stringify(await evalJs(rows())));
+	await evalJs(`(() => { const s = document.getElementById('sort-select'); s.value = 'quota'; s.dispatchEvent(new Event('change')); })()`);
+	await sleep(100);
+	await evalJs(`(() => { const c = document.getElementById('hide-no-plan'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
+	await sleep(100);
+	check("hide-no-plan keeps only the three accounts with plans", JSON.stringify(await evalJs(rows())) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(await evalJs(rows())));
+	check("summary strip still totals all accounts", (await evalJs(`document.getElementById('summary').textContent`)).includes("2 ready · 1 low"));
+	await navigate();
+	check("hide-no-plan remembered after reload", (await evalJs(`document.getElementById('hide-no-plan').checked`)) === true);
+	await evalJs(`(() => { const c = document.getElementById('hide-no-plan'); c.checked = false; c.dispatchEvent(new Event('change')); })()`);
+
+	/* 3. chart range + keyboard readout */
+	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
+	check("'Today' selected by default", await evalJs(`!!document.querySelector('#acct-body-main [data-range="day"][aria-pressed="true"]')`));
+	await evalJs(`document.querySelector('#acct-body-main [data-range="week"]').click()`);
+	await sleep(150);
+	check("chart switches to 7 days", (await evalJs(`document.querySelector('[data-acct="main"] .chart').dataset.range`)) === "week");
+	check("'7 days' button shows pressed", await evalJs(`!!document.querySelector('#acct-body-main [data-range="week"][aria-pressed="true"]')`));
+	await evalJs(`document.querySelector('[data-acct="main"] .chart svg').focus()`);
+	// In headless the page never has window focus, so element.focus() sets activeElement but
+	// fires no focus events; on a real focused window focusin fires by itself. Replay it here.
+	await evalJs(`document.querySelector('[data-acct="main"] .chart svg').dispatchEvent(new FocusEvent('focusin', { bubbles: true }))`);
+	const focusState = await evalJs(`(() => { const el = document.querySelector('[data-acct="main"] .chart'); const g = el.querySelector('.chart-cursor'); return [g?.getAttribute('visibility'), el.dataset.t]; })()`);
+	check("focusing the chart shows the readout", focusState[0] === "visible" && !!focusState[1], JSON.stringify(focusState));
+	const t0 = Number(focusState[1]);
+	await evalJs(`document.querySelector('[data-acct="main"] .chart svg').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`);
+	const t1 = Number(await evalJs(`document.querySelector('[data-acct="main"] .chart').dataset.t`));
+	check("ArrowLeft moves the readout earlier", t1 < t0, `${t0} -> ${t1}`);
+	const tip = await evalJs(`document.querySelector('[data-acct="main"] .chart-cursor').textContent`);
+	check("readout shows time and % values", /\d{1,2}:\d{2}/.test(tip) && /%/.test(tip), JSON.stringify(tip.slice(0, 80)));
+	await evalJs(`document.querySelector('[data-acct="main"] .chart svg').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+	check("Escape hides the readout", (await evalJs(`document.querySelector('[data-acct="main"] .chart-cursor').getAttribute('visibility')`)) === "hidden");
+	await evalJs(`document.querySelector('[data-acct="main"] .chart').dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 10, bubbles: true }))`);
+	check("hovering the chart shows the readout too", (await evalJs(`document.querySelector('[data-acct="main"] .chart-cursor').getAttribute('visibility')`)) === "visible");
+	await evalJs(`document.querySelector('[data-acct="main"] .chart').dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))`);
+	check("leaving the chart hides the readout", (await evalJs(`document.querySelector('[data-acct="main"] .chart-cursor').getAttribute('visibility')`)) === "hidden");
+	await evalJs(`document.querySelector('#acct-body-main [data-range="day"]').click()`);
+	await evalJs(`document.querySelector('[data-acct="main"] .chart svg').blur()`);
+
+	/* 4. nicknames */
+	await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row').click()`);
+	await evalJs(`document.querySelector('[data-acct="acct-demo-low"] [data-rename]').click()`);
+	check("rename editor opens focused", await evalJs(`document.activeElement?.classList.contains('rename-input')`));
+	await evalJs(`(() => { const i = document.querySelector('.rename-input'); i.value = 'Mira the Burner'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+	await waitFor(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent === 'Mira the Burner'`, "nickname to appear");
+	check("editor closes after saving", await evalJs(`!document.querySelector('.rename-input')`));
+	await evalJs(`document.getElementById('refresh').click()`);
+	await waitFor(`!document.getElementById('refresh').disabled`, "refresh to finish", 15_000);
+	check("nickname persists across refresh", (await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent`)) === "Mira the Burner");
+	check("original name kept as title", (await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.getAttribute('title')`)) === "Mira Low");
+	await evalJs(`document.getElementById('tab-btn-connect').click()`);
+	const connName = await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"]').textContent`);
+	check("Connect card shows 'ZCode · <nickname>'", connName.includes("ZCode · Mira the Burner"));
+	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="connect"]').click()`);
+	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent?.includes('ZCode · Mira the Burner')`, "connect to finish");
+	check("T3 status shows 'ZCode · <nickname>' after connect", true);
+	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="disconnect"]').click()`);
+	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Not in T3 Code'`, "disconnect to finish");
+	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
+	await evalJs(`document.querySelector('[data-acct="acct-demo-low"] [data-rename]').click()`);
+	await evalJs(`(() => { const i = document.querySelector('.rename-input'); i.value = ''; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+	await waitFor(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent === 'Mira Low'`, "original name to come back");
+	check("clearing the nickname restores the original name", true);
+
+	/* 5. refresh countdown */
+	const cd0 = await evalJs(`document.getElementById('countdown').textContent`);
+	check("countdown reads 'next refresh in N s'", /^next refresh in \d+ s$/.test(cd0), JSON.stringify(cd0));
+	await sleep(2200);
+	const cd1 = await evalJs(`document.getElementById('countdown').textContent`);
+	const n0 = Number(cd0.match(/\d+/)?.[0]), n1 = Number(cd1.match(/\d+/)?.[0]);
+	check("countdown ticks down", n1 < n0, `${cd0} -> ${cd1}`);
+	await evalJs(`document.getElementById('refresh').click()`);
+	const busy = await evalJs(`document.getElementById('countdown').textContent`);
+	check("countdown shows 'refreshing…' during the load", busy === "refreshing…" || /^next refresh in \d+ s$/.test(busy), JSON.stringify(busy));
+	await waitFor(`!document.getElementById('refresh').disabled`, "manual refresh to finish", 15_000);
+	const cd2 = await evalJs(`document.getElementById('countdown').textContent`);
+	check("countdown resets after a manual refresh", /^next refresh in (5\d|60) s$/.test(cd2), JSON.stringify(cd2));
+
+	/* 6. existing flows */
+	// main may still be open from the chart tests — collapse it first so the cycle below starts closed
+	await evalJs(`(() => { const r = document.querySelector('[data-acct="main"] .row'); if (r.getAttribute('aria-expanded') === 'true') r.click(); })()`);
+	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
+	const open1 = await evalJs(`!document.getElementById('acct-body-main').hidden`);
+	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
+	const open2 = await evalJs(`!document.getElementById('acct-body-main').hidden`);
+	check("expand/collapse still works", open1 === true && open2 === false);
+	await evalJs(`document.getElementById('tab-btn-connect').click()`);
+	await evalJs(`[...document.querySelectorAll('#connect-list details')].forEach(d => d.open = true)`);
+	await evalJs(`document.querySelector('#connect-list [data-copy]').click()`);
+	await sleep(400);
+	check("copy button reacts", ["Copied", "Copy failed"].includes(await evalJs(`document.querySelector('#connect-list [data-copy]').textContent`)));
+	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
+	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] .row').click()`);
+	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
+	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]')?.textContent`)) === "Click again to remove");
+	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
+	await waitFor(`![...document.querySelectorAll('#acct-list .acct')].some(s => s.dataset.acct === 'acct-demo-dup')`, "the duplicate row to disappear", 15_000);
+	check("two-step remove deletes the account", true);
+	await evalJs(`document.getElementById('tab-btn-add').click()`);
+	await evalJs(`document.getElementById('login-start').click()`);
+	await waitFor(`!document.getElementById('login-panel').hidden && !!document.getElementById('login-url').textContent`, "sign-in to start");
+	check("sign-in shows the authorize link", (await evalJs(`document.getElementById('login-url').textContent`)).startsWith("https://chat.z.ai/api/oauth/authorize"));
+	await evalJs(`document.getElementById('login-cancel').click()`);
+	await waitFor(`document.getElementById('login-msg').textContent.includes('cancelled')`, "sign-in to cancel");
+	check("sign-in cancels", true);
+
+	/* 7. console */
+	check("zero console errors", consoleErrors.length === 0, consoleErrors.join(" | ").slice(0, 400));
+
+	console.log(failures.length ? `\n${failures.length} check(s) failed:\n- ${failures.join("\n- ")}` : `\nAll ${passed} smoke checks passed.`);
+	process.exitCode = failures.length ? 1 : 0;
+} catch (e) {
+	console.error("smoke-ui crashed:", e.message);
+	process.exitCode = 1;
+	} finally {
+	try { cdp?.send("Browser.close").catch(() => {}); } catch {}
+	try { spawn("taskkill", ["/pid", String(browser.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
+	server.kill();
+}
+

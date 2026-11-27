@@ -44,13 +44,17 @@ async function startServer() {
 }
 
 // Expanded rows need a taller window than the real 820 px one to fit in one PNG.
-const expandHeight = Math.max(height * 3, 2800);
+const expandHeight = Math.max(height * 4, 3400);
 const shots = [
 	{ name: "accounts", hash: "#accounts", height },
 	{ name: "add", hash: "#add", height },
 	{ name: "connect", hash: "#connect", height },
 ];
-if (args.includes("--expand")) shots.push({ name: "accounts-expanded", hash: "#accounts&expand=all", height: expandHeight });
+if (args.includes("--expand")) {
+	shots.push({ name: "accounts-expanded", hash: "#accounts&expand=all", height: expandHeight });
+	// One account in detail: its forecast line under each balance and the 7-day chart range.
+	shots.push({ name: "account-detail", hash: "#accounts&expand=acct-demo-low&range=week", height: Math.max(height * 2, 1100) });
+}
 if (args.includes("--login")) shots.push({ name: "add-signin", hash: "#add&login=1", height });
 
 const profile = path.join(outDir, ".edge-profile");

@@ -1,7 +1,7 @@
 /**
  * app.css — visual system and layout of the ZCode Accounts window.
  *
- * 1 tokens · 2 base · 3 controls · 4 top bar · 5 summary strip ·
+ * 1 tokens · 2 base · 3 controls · 4 top bar · 5 summary strip · 5b sort toolbar ·
  * 6 account rows · 7 row details · 8 connect tab · 9 add-account tab
  *
  * Every color, spacing step, radius and type size comes from a custom
@@ -224,6 +224,8 @@ code { font-family: var(--font-mono); }
 .topbar-row { display: flex; align-items: center; gap: var(--s2); }
 .app-title { flex: 1; min-width: 0; font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); }
 .updated { color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; }
+/* Refresh countdown. Its width changes are absorbed by the flexible title, so the button never moves. */
+.countdown { color: var(--fg-3); font-size: var(--fs-2xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tabs { display: flex; gap: var(--s1); margin-top: var(--s2); border-bottom: 1px solid var(--line); }
 .tab {
 	appearance: none;
@@ -264,6 +266,26 @@ code { font-family: var(--font-mono); }
 .tile-value small { margin-left: 2px; color: var(--fg-2); font-size: var(--fs-xs); font-weight: 400; }
 .summary-foot { color: var(--fg-2); font-size: var(--fs-xs); }
 
+/* 5b. Sort & filter toolbar ------------------------------------------------------------- */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); padding: 0 var(--s1); }
+.toolbar-field { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
+.toolbar-label { color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; }
+.toolbar-select {
+	height: 26px;
+	padding: 0 var(--s2);
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-2);
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	font-size: var(--fs-xs);
+	cursor: pointer;
+}
+.toolbar-select:hover { border-color: var(--fg-3); }
+.toolbar-check { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); font-size: var(--fs-xs); cursor: pointer; user-select: none; }
+.toolbar-check:hover { color: var(--fg); }
+.toolbar-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+
 /* 6. Account rows --------------------------------------------------------------------- */
 .acct { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); overflow: hidden; }
 /* The whole collapsed row is one real button: avatar | name + status + mini-bars | chevron. */
@@ -298,6 +320,7 @@ code { font-family: var(--font-mono); }
 .mini-model { color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mini .bar { height: 4px; }
 .mini-val { font-size: var(--fs-xs); text-align: right; white-space: nowrap; }
+.row-hint { flex: none; color: var(--warn-ink); font-size: var(--fs-2xs); font-weight: 500; white-space: nowrap; }
 .row-note { grid-column: 1 / -1; height: 18px; color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 7. Row details ---------------------------------------------------------------------- */
@@ -305,6 +328,31 @@ code { font-family: var(--font-mono); }
 .sec + .sec { margin-top: var(--s4); }
 .sec-title { margin-bottom: var(--s2); }
 .sec-title:only-child { margin-bottom: 0; }
+
+/* The expanded view's own header: full name (+ original when renamed) and the rename button. */
+.acct-head { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); }
+.acct-head-name { min-width: 0; font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acct-head-orig { flex: none; max-width: 45%; color: var(--fg-3); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn-rename { flex: none; width: 24px; height: 24px; border: 0; color: var(--fg-3); }
+.btn-rename:hover:not(:disabled), .btn-rename:focus-visible { color: var(--fg); background: var(--surface-2); }
+
+/* The inline rename editor. */
+.acct-head.is-renaming { flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.rename-input {
+	flex: 1;
+	min-width: 0;
+	height: 28px;
+	padding: 0 var(--s2);
+	border: 1px solid var(--accent);
+	border-radius: var(--r-2);
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	font-size: var(--fs-sm);
+}
+.rename-input:focus { outline: none; }
+.rename-hint { flex-basis: 100%; color: var(--fg-3); font-size: var(--fs-2xs); }
+
 .bal + .bal { margin-top: var(--s3); }
 .bal-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
 .bal-model { font-weight: 600; }
@@ -312,20 +360,47 @@ code { font-family: var(--font-mono); }
 .bal-pct small { margin-left: 2px; color: var(--fg-2); font-weight: 400; }
 .bal > .bar { margin-top: 6px; }
 .bal-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--s3); margin-top: var(--s1); color: var(--fg-2); font-size: var(--fs-xs); }
+/* Burn-rate forecast under a balance: muted; the "runs out before the refill" case warns. */
+.bal-forecast { margin-top: 2px; color: var(--fg-2); font-size: var(--fs-xs); }
+.bal-forecast.is-low { color: var(--warn-ink); }
 .note { color: var(--fg-2); font-size: var(--fs-sm); }
 .path { display: block; margin-top: var(--s1); color: var(--fg-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 
-.chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); margin-bottom: var(--s2); }
-.chart-range { color: var(--fg-3); font-size: var(--fs-2xs); }
+.chart-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin-bottom: var(--s2); }
 .chart { min-width: 0; }
 .chart svg { display: block; width: 100%; height: auto; }
 .chart svg text { font-size: 10px; fill: var(--fg-3); }
+.chart svg:focus-visible { outline-offset: 0; }
 .chart-empty { padding: var(--s4); border-radius: var(--r-2); background: var(--surface-2); color: var(--fg-2); font-size: var(--fs-xs); text-align: center; }
 .legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin-top: var(--s2); padding: 0; list-style: none; color: var(--fg-2); font-size: var(--fs-xs); }
 .legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .swatch { flex: none; width: 16px; border-top: 2px solid var(--c); }
 .swatch[data-dash="1"] { border-top-style: dashed; }
 .swatch[data-dash="2"], .swatch[data-dash="3"] { border-top-style: dotted; }
+
+/* Chart range: a small segmented control in the chart head. */
+.seg { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-full); background: var(--surface-2); }
+.seg-btn {
+	appearance: none;
+	padding: 2px 10px;
+	border: 0;
+	border-radius: var(--r-full);
+	background: none;
+	color: var(--fg-2);
+	font: inherit;
+	font-size: var(--fs-2xs);
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.seg-btn:hover { color: var(--fg); }
+.seg-btn[aria-pressed="true"] { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
+
+/* Chart readout: the guide line and its time + % label, drawn into the SVG on hover/focus. */
+.chart-cursor-line { stroke: var(--fg-3); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-cursor-box { fill: var(--surface); fill-opacity: .96; stroke: var(--line-2); }
+.chart-cursor-time { fill: var(--fg-2); font-size: 10px; font-weight: 600; }
+.chart-cursor-label { fill: var(--fg); font-size: 10px; }
 
 .facts { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--s1) var(--s3); font-size: var(--fs-xs); }
 .facts dt { color: var(--fg-2); }

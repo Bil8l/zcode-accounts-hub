@@ -1,19 +1,24 @@
 /**
- * app.js — the UI of "ZCode Accounts": a summary strip, one compact row per
- * account (expand it for the balances, a usage chart, plan end dates, the T3
- * Code status and the Connect / Disconnect / Remove actions), plus the "Add
- * account" and "Connect to T3 Code" tabs. Plain browser script, no build step.
+ * app.js — the UI of "ZCode Accounts": a summary strip, a sort/filter toolbar,
+ * one compact row per account (expand it for the balances with a burn-rate
+ * forecast, the nickname editor, a usage chart with a range switch and a
+ * hover/focus readout, plan end dates, the T3 Code status and the
+ * Connect / Disconnect / Remove actions), plus the "Add account" and "Connect
+ * to T3 Code" tabs. Plain browser script, no build step.
  *
  * Structure: one `state` object; render functions that return an HTML string
  * per section; and keyed lists that replace only the rows whose HTML changed,
  * so a focused row, an armed Remove button or an open <details> survive the
  * 60 s refresh. Relative times ("refills in 3h 12m") live in [data-in]
- * elements that a clock tick updates without re-rendering. The API token is
- * injected by the server into window.ZCA_TOKEN.
+ * elements that a clock tick updates without re-rendering. A 1 s tick also
+ * runs the refresh countdown and triggers the automatic refresh itself, so
+ * the two can never disagree. The API token is injected by the server into
+ * window.ZCA_TOKEN; forecast math comes from forecast.js (zcaForecast).
  *
  * Screenshot hooks, read once from the URL hash and never stored:
  *   #accounts&expand=all        start with every row expanded
  *   #accounts&expand=<key,key>  …only those rows
+ *   #accounts&range=week|day    chart range without touching localStorage
  *   #add&login=1                start a sign-in on load (demo mode only)
  */
 (() => {
@@ -31,6 +36,12 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
+	sort: "quota", // "quota" = most quota left first, "name" = alphabetical
+	hideNoPlan: false, // hide accounts without balances
+	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
+	renaming: null, // key of the account whose nickname editor is open
+	loading: false, // a load() is in flight
+	nextRefreshAt: 0, // when the automatic refresh is due
 };
 
 /* ---------- formatting ---------- */
@@ -62,7 +73,10 @@ const barHtml = (f) => `<span class="bar" aria-hidden="true"><i style="--x:${(f 
 
 /* ---------- accounts ---------- */
 const balancesOf = (a) => (a.balances ?? []).slice().sort((x, y) => (y.priority ?? 0) - (x.priority ?? 0));
-const accountName = (a) => a.user?.name || (a.isMain ? "Main account" : a.key);
+/** Display name: the nickname when one is set, else the Z.AI account name. */
+const accountName = (a) => a.label || a.user?.name || (a.isMain ? "Main account" : a.key);
+/** The name behind the nickname (shown as secondary text / title when renamed). */
+const originalName = (a) => a.user?.name || (a.isMain ? "Main account" : a.key);
 const nameOf = (key) => { const a = state.data?.accounts.find((x) => x.key === key); return a ? accountName(a) : key; };
 const domId = (key) => key.replace(/[^\w-]/g, "_");
 const initial = (name) => esc(name[0]?.toUpperCase() || "?");
@@ -145,6 +159,19 @@ function summaryData() {
 	return { accounts, models: [...models.values()].sort(order), ready, low, nextRefill };
 }
 
+/* ---------- sort & filter ---------- */
+/** The account's best % left across balances — what "Ready / Low / Used up" uses. Accounts without balances rank last. */
+const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
+const SORTS = {
+	quota: (x, y) => bestFrac(y) - bestFrac(x),
+	name: (x, y) => accountName(x).localeCompare(accountName(y)),
+};
+/** The accounts tab list, sorted per the toolbar; ties always break by name. */
+function sortedAccounts() {
+	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
+	return list.sort((x, y) => SORTS[state.sort](x, y) || accountName(x).localeCompare(accountName(y)) || x.key.localeCompare(y.key));
+}
+
 /* ---------- chart series: a color per model, a dash per extra balance of that model ---------- */
 const SERIES = 5;
 const DASHES = ["", "5 3", "1.5 3", "8 3 1.5 3"];
@@ -157,9 +184,9 @@ function indexModels(accounts) {
 const seriesColor = (model) => `var(--series-${(modelIndex.get(model) ?? 0) % SERIES + 1})`;
 
 /* ---------- usage chart: ONE chart per account, a line per balance ---------- */
-const CHART = { height: 136, padL: 30, padR: 6, padT: 8, padB: 18, rangeMs: 24 * 3600e3 };
-const fmtSpan = (ms) => (ms < 60e3 ? "<1 min" : ms < 90 * 60e3 ? `${Math.max(1, Math.round(ms / 60e3))} min` : `${Math.round(ms / 3600e3)} h`);
+const CHART = { height: 136, padL: 30, padR: 6, padT: 8, padB: 18, dayMs: 24 * 3600e3 };
 const fmtTick = (ms, span) => new Date(ms).toLocaleTimeString([], span > 26 * 3600e3 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Readings of one balance as [time ms, fraction left], oldest first. A reading holds its level until now, so even a single one draws a line. */
 function linePoints(raw) {
@@ -189,7 +216,7 @@ function chartSeries(a) {
 	return out;
 }
 
-/** Time range: from the first reading inside the last 24 h until now (at least 10 min wide). */
+/** Time range for the selected range: "day" = the last 24 h, "week" = 7 days; falls back to whatever history exists. */
 function chartDomain(series) {
 	const now = Date.now();
 	const firstWithin = (ms) => {
@@ -197,15 +224,15 @@ function chartDomain(series) {
 		for (const s of series) for (const p of s.pts) if (p[0] >= now - ms && p[0] < t) t = p[0];
 		return t;
 	};
-	let t0 = firstWithin(CHART.rangeMs);
-	if (!Number.isFinite(t0)) t0 = firstWithin(7 * CHART.rangeMs);
+	let t0 = firstWithin(state.range === "week" ? 7 * CHART.dayMs : CHART.dayMs);
+	if (!Number.isFinite(t0)) t0 = firstWithin(7 * CHART.dayMs);
 	if (!Number.isFinite(t0)) t0 = Math.min(...series.flatMap((s) => s.pts).map((p) => p[0]));
 	const t1 = Math.max(now, ...series.flatMap((s) => s.pts).map((p) => p[0]));
 	if (t1 - t0 < 10 * 60e3) t0 = t1 - 10 * 60e3;
 	return { t0, t1 };
 }
 
-/** The chart as an SVG drawn at `width` px (0–100 % left, grid at 100/50/0, three time ticks). */
+/** The chart as an SVG drawn at `width` px (0–100 % left, grid at 100/50/0, three time ticks — five across a week). */
 function chartSvg(a, width) {
 	const series = chartSeries(a);
 	const { t0, t1 } = chartDomain(series);
@@ -217,7 +244,25 @@ function chartSvg(a, width) {
 		const gy = Math.round(y(f)) + 0.5;
 		return `<line x1="${padL}" x2="${width - padR}" y1="${gy}" y2="${gy}" style="stroke:var(--line)"/><text x="${padL - 6}" y="${y(f)}" dy=".32em" text-anchor="end">${f * 100}</text>`;
 	}).join("");
-	const ticks = [t0, (t0 + t1) / 2, t1].map((t, i) => `<text x="${x(t).toFixed(1)}" y="${H - 4}" text-anchor="${["start", "middle", "end"][i]}">${esc(fmtTick(t, t1 - t0))}</text>`).join("");
+	let ticks;
+	if (t1 - t0 > 26 * 3600e3) {
+		// Week view: a faint line at each local midnight, labelled with the day it starts.
+		const days = [];
+		const d = new Date(t0);
+		d.setHours(24, 0, 0, 0);
+		for (; d.getTime() < t1; d.setDate(d.getDate() + 1)) days.push(d.getTime());
+		ticks = days.map((t) => {
+			const tx = x(t).toFixed(1);
+			const label = x(t) < width - padR - 14 ? `<text x="${tx}" y="${H - 4}" text-anchor="start" dx="3">${esc(new Date(t).toLocaleDateString([], { weekday: "short" }))}</text>` : "";
+			return `<line x1="${tx}" x2="${tx}" y1="${padT}" y2="${H - padB}" style="stroke:var(--line)"/>${label}`;
+		}).join("");
+	} else {
+		const anchors = ["start", "middle", "end"];
+		ticks = [0, 1, 2].map((i) => {
+			const t = t0 + ((t1 - t0) * i) / 2;
+			return `<text x="${x(t).toFixed(1)}" y="${H - 4}" text-anchor="${anchors[i]}">${esc(fmtTick(t, t1 - t0))}</text>`;
+		}).join("");
+	}
 	const lines = series.map((s) => {
 		const i = s.pts.findIndex((p) => p[0] >= t0);
 		if (i < 0) return "";
@@ -227,7 +272,7 @@ function chartSvg(a, width) {
 		const last = pts[pts.length - 1];
 		return `<path d="${d}" fill="none" style="stroke:${s.color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/><circle cx="${x(last[0]).toFixed(1)}" cy="${y(last[1]).toFixed(1)}" r="2.5" style="fill:${s.color}"/>`;
 	}).join("");
-	return `<svg viewBox="0 0 ${width} ${H}" width="${width}" height="${H}" role="img" aria-label="Quota left over time, one line per balance">${grid}${ticks}${lines}</svg>`;
+	return `<svg viewBox="0 0 ${width} ${H}" width="${width}" height="${H}" role="img" tabindex="0" aria-label="Quota left over time, one line per balance. Focus the chart and use the left and right arrow keys to read values at a point.">${grid}${ticks}${lines}</svg>`;
 }
 
 function chartSection(a) {
@@ -235,9 +280,12 @@ function chartSection(a) {
 	if (!series.length) {
 		return `<section class="sec"><h3 class="sec-title overline">Usage</h3><div class="chart-empty">No readings yet — the line builds up with every refresh.</div></section>`;
 	}
-	const { t0, t1 } = chartDomain(series);
 	const legend = series.map((s) => `<li><i class="swatch" style="--c:${s.color}"${s.dash ? ` data-dash="${DASHES.indexOf(s.dash)}"` : ""}></i>${esc(s.label)}</li>`).join("");
-	return `<section class="sec"><div class="chart-head"><h3 class="sec-title overline">Usage</h3><span class="chart-range">last ${fmtSpan(t1 - t0)}</span></div><div class="chart" data-chart="${esc(a.key)}"></div><ul class="legend">${legend}</ul></section>`;
+	const seg = `<div class="seg" role="group" aria-label="Chart range">
+<button class="seg-btn" type="button" data-range="day" aria-pressed="${state.range === "day"}">Today</button>
+<button class="seg-btn" type="button" data-range="week" aria-pressed="${state.range === "week"}">7 days</button>
+</div>`;
+	return `<section class="sec"><div class="chart-head"><h3 class="sec-title overline">Usage</h3>${seg}</div><div class="chart" data-chart="${esc(a.key)}"></div><ul class="legend">${legend}</ul></section>`;
 }
 
 /** Draw (or redraw at a new width) every visible chart. Charts are drawn after mounting because they need their pixel width. */
@@ -247,11 +295,108 @@ function fitCharts(force = false) {
 		const a = state.data?.accounts.find((x) => x.key === el.dataset.chart);
 		if (!w || !a || (!force && el.dataset.w === String(w))) continue;
 		el.dataset.w = String(w);
+		el.dataset.range = state.range;
 		el.innerHTML = chartSvg(a, w);
+		mountCursor(el, a, w);
 	}
 }
 
+/* ---------- chart readout: a guide line + values at one point ---------- */
+/** What fraction a series was holding at time t: the last reading before t (or the first, for t before the series starts). */
+const valueAt = (pts, t) => {
+	let v = pts[0]?.[1] ?? 0;
+	for (const p of pts) { if (p[0] > t) break; v = p[1]; }
+	return v;
+};
+
+/** Build the (hidden) readout group inside the chart and wire its mouse and keyboard events once per element. */
+function mountCursor(el, a, w) {
+	const svg = el.querySelector("svg");
+	if (!svg) return;
+	const series = chartSeries(a);
+	const { t0, t1 } = chartDomain(series);
+	const times = [...new Set(series.flatMap((s) => s.pts.map((p) => p[0])))].filter((t) => t >= t0 && t <= t1).sort((x, y) => x - y);
+	if (!times.length) return;
+	const g = document.createElementNS(SVG_NS, "g");
+	g.setAttribute("class", "chart-cursor");
+	g.setAttribute("visibility", "hidden");
+	svg.appendChild(g);
+	el.__cursor = { g, times, series, t0, t1, w };
+	if (el.dataset.t) showCursor(el, Number(el.dataset.t)); // redrawn charts keep their readout
+	if (el.__chartEvents) return;
+	el.__chartEvents = true;
+	const plotX = (e) => {
+		const r = el.getBoundingClientRect();
+		return Math.max(CHART.padL, Math.min(w - CHART.padR, e.clientX - r.left));
+	};
+	el.addEventListener("mousemove", (e) => {
+		const c = el.__cursor;
+		if (!c) return;
+		const px = plotX(e);
+		showCursor(el, c.t0 + ((px - CHART.padL) / (c.w - CHART.padL - CHART.padR)) * (c.t1 - c.t0));
+	});
+	el.addEventListener("mouseleave", () => hideCursor(el));
+	el.addEventListener("focusin", () => {
+		const c = el.__cursor;
+		if (c && !el.dataset.t) showCursor(el, c.times[c.times.length - 1]);
+	});
+	el.addEventListener("focusout", () => hideCursor(el));
+	el.addEventListener("keydown", (e) => {
+		const c = el.__cursor;
+		if (!c) return;
+		const cur = el.dataset.t ? Math.max(0, c.times.findIndex((t) => t >= Number(el.dataset.t))) : c.times.length - 1;
+		const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+		if (step != null) {
+			e.preventDefault();
+			showCursor(el, c.times[Math.max(0, Math.min(c.times.length - 1, cur + step))]);
+		} else if (e.key === "Home" || e.key === "End") {
+			e.preventDefault();
+			showCursor(el, c.times[e.key === "Home" ? 0 : c.times.length - 1]);
+		} else if (e.key === "Escape") hideCursor(el);
+	});
+}
+
+/** Show the guide line at time t (snapped to the nearest reading) with the time and % left of every line there. */
+function showCursor(el, t) {
+	const c = el.__cursor;
+	if (!c) return;
+	let best = c.times[0];
+	for (const x of c.times) if (Math.abs(x - t) < Math.abs(best - t)) best = x;
+	t = best;
+	el.dataset.t = String(t);
+	const { padL, padR, padT, padB, height: H } = CHART;
+	const x = padL + ((t - c.t0) / (c.t1 - c.t0)) * (c.w - padL - padR);
+	const vals = c.series.map((s) => ({ label: s.label, color: s.color, f: valueAt(s.pts, t) }));
+	const BOX_W = 148, LINE_H = 13;
+	const h = 16 + vals.length * LINE_H;
+	const flip = x + 8 + BOX_W > c.w - padR;
+	const bx = (flip ? x - 8 - BOX_W : x + 8).toFixed(1);
+	const by = padT + 1;
+	c.g.innerHTML = `<line class="chart-cursor-line" x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${padT}" y2="${H - padB}"/>
+<rect class="chart-cursor-box" x="${bx}" y="${by}" width="${BOX_W}" height="${h}" rx="5"/>
+<text class="chart-cursor-time" x="${Number(bx) + 8}" y="${by + 11}">${esc(fmtTick(t, c.t1 - c.t0))}</text>
+${vals.map((v, i) => `<text class="chart-cursor-label" x="${Number(bx) + 8}" y="${by + 24 + i * LINE_H}"><tspan>${esc(v.label.length > 18 ? v.label.slice(0, 17) + "…" : v.label)}</tspan><tspan dx="4" style="fill:${v.color}">${pct(v.f)}</tspan></text>`).join("")}`;
+	c.g.setAttribute("visibility", "visible");
+}
+
+function hideCursor(el) {
+	delete el.dataset.t;
+	el.__cursor?.g.setAttribute("visibility", "hidden");
+}
+
 /* ---------- accounts tab: HTML per section ---------- */
+/** Burn-rate forecast for one balance, or null when there is too little data. */
+const forecastOf = (a, b) => window.zcaForecast?.forecast(state.data?.history?.[`${a.key}|${b.id}`], b) ?? null;
+/** Earliest "runs out before the refill" among an account's balances, for the tiny hint in the collapsed row. */
+function emptyHint(a) {
+	let t = null;
+	for (const b of balancesOf(a)) {
+		const f = forecastOf(a, b);
+		if (f?.beforeReset && f.runsOutAt && (t === null || f.runsOutAt < t)) t = f.runsOutAt;
+	}
+	return t ? `empty ~${fmtClock(t / 1000)}` : "";
+}
+
 function summaryHtml() {
 	if (!state.data) return `<div class="empty">${state.offline ? "Can't reach the app — close and reopen it." : "Loading accounts…"}</div>`;
 	const { accounts, models, ready, low, nextRefill } = summaryData();
@@ -277,12 +422,14 @@ function barsHtml(a) {
 function rowHtml(a) {
 	const open = state.expanded.has(a.key);
 	const name = accountName(a);
+	const orig = originalName(a);
 	const bodyId = `acct-body-${domId(a.key)}`;
+	const hint = accountProblem(a) ? "" : emptyHint(a);
 	return `<section class="acct${open ? " is-open" : ""}" data-acct="${esc(a.key)}">
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
 <span class="avatar${a.user?.id ? "" : " is-off"}" aria-hidden="true">${initial(name)}</span>
 <span class="row-main">
-<span class="row-head"><span class="row-name"><span>${esc(name)}</span>${a.isMain ? `<span class="tag">Main</span>` : ""}</span>${statusHtml(accountStatus(a))}</span>
+<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${a.isMain ? `<span class="tag">Main</span>` : ""}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
 ${barsHtml(a)}
 </span>
 <span class="chev" aria-hidden="true">${ICON_CHEV}</span>
@@ -291,7 +438,8 @@ ${barsHtml(a)}
 </section>`;
 }
 
-function balancesSection(list) {
+function balancesSection(a) {
+	const list = balancesOf(a);
 	const ofModel = new Map();
 	for (const b of list) ofModel.set(b.model, (ofModel.get(b.model) ?? 0) + 1);
 	const seen = new Set();
@@ -301,22 +449,42 @@ function balancesSection(list) {
 		const when = recurring ? `refills in <span data-in="${b.periodEnd}">${fmtIn(b.periodEnd)}</span> · ${fmtClock(b.periodEnd + 1)}` : b.expiresAt ? `expires ${fmtDate(b.expiresAt)}` : "no expiry";
 		const first = ofModel.get(b.model) > 1 && !seen.has(b.model) && seen.add(b.model);
 		const period = b.period === "one_time" ? "one-time" : b.period || "one-time";
+		const fc = forecastOf(a, b);
+		const forecastHtml = fc ? `<div class="bal-forecast${fc.beforeReset ? " is-low" : ""}">${esc(fc.label)}</div>` : "";
 		return `<div class="bal">
 <div class="bal-head"><span class="bal-model">${esc(b.model)}</span><span class="tag">${esc(planLabel(b.planName))}</span><span class="tag">${esc(period)}</span>${first ? `<span class="tag">used first</span>` : ""}<span class="bal-pct">${pct1(f)}<small>left</small></span></div>
 ${barHtml(f)}
 <div class="bal-meta"><span title="${fmtInt(b.remaining)} of ${fmtInt(b.total)} tokens">${fmtUnits(b.remaining)} of ${fmtUnits(b.total)} tokens left</span><span>${when}</span></div>
+${forecastHtml}
 </div>`;
 	}).join("");
 	return `<section class="sec"><h3 class="sec-title overline">Balances</h3>${rows}</section>`;
+}
+
+/** The expanded view's own header: the full name (nickname + original) and the rename button — or the rename editor. */
+function acctHeadHtml(a) {
+	const name = accountName(a);
+	const orig = originalName(a);
+	if (state.renaming === a.key) {
+		return `<div class="acct-head is-renaming">
+<input class="rename-input" type="text" maxlength="40" value="${esc(a.label ?? "")}" placeholder="${esc(orig)}" aria-label="Nickname for ${esc(orig)}">
+<span class="rename-hint">Enter saves · Esc cancels · clearing the field removes the nickname</span>
+</div>`;
+	}
+	return `<div class="acct-head">
+<span class="acct-head-name"${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>
+${a.label ? `<span class="acct-head-orig">${esc(orig)}</span>` : ""}
+<button class="btn btn-icon btn-rename" type="button" data-rename="${esc(a.key)}" title="Rename" aria-label="Rename ${esc(name)}"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>
+</div>`;
 }
 
 /** Expanded part of a row: what the collapsed view leaves out. */
 function detailsHtml(a) {
 	const problem = accountProblem(a);
 	if (problem) {
-		return `<div class="sec"><p class="note">${problem[1]}</p>${a.duplicateOf ? `<code class="path">${esc(a.tree)}</code>` : ""}</div>${actionsHtml(a)}`;
+		return `<div class="sec">${acctHeadHtml(a)}<p class="note">${problem[1]}</p>${a.duplicateOf ? `<code class="path">${esc(a.tree)}</code>` : ""}</div>${actionsHtml(a)}`;
 	}
-	return [balancesSection(balancesOf(a)), chartSection(a), factsHtml(a), actionsHtml(a)].join("");
+	return [acctHeadHtml(a), balancesSection(a), chartSection(a), factsHtml(a), actionsHtml(a)].join("");
 }
 
 function factsHtml(a) {
@@ -349,6 +517,16 @@ function setExpanded(key, open) {
 	if (open) fitCharts();
 }
 
+/** Re-render one row in place (its HTML changed without a data reload: rename editor, etc.). */
+function refreshRow(key) {
+	const a = state.data?.accounts.find((x) => x.key === key);
+	if (!a) return;
+	const html = rowHtml(a);
+	rowCache.set(key, html);
+	const sec = [...$("acct-list").children].find((el) => el.dataset.acct === key);
+	sec?.replaceWith(nodeFrom(html));
+}
+
 /* ---------- connect tab ---------- */
 function connectCardHtml(a) {
 	const name = accountName(a), c = state.data.connect ?? {};
@@ -362,7 +540,7 @@ function connectCardHtml(a) {
 	];
 	const manual = fields.map(([label, value]) => `<div class="field"><span class="field-label">${esc(label)}</span><code>${esc(value)}</code><button class="btn" type="button" data-copy="${esc(value)}">Copy</button></div>`).join("");
 	return `<section class="card" data-acct="${esc(a.key)}">
-<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span>${esc(name)}</span>${a.isMain ? `<span class="tag">Main</span>` : ""}</div><div class="conn-mail">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
+<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span>${a.isMain ? `<span class="tag">Main</span>` : ""}</div><div class="conn-mail">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
 <div class="conn-t3"><span class="conn-t3-text">${esc(t3Text(a))}</span>${t3Button(a)}</div>
 <details><summary>Manual setup values</summary><div class="fields">${manual}</div></details>
 </section>`;
@@ -406,7 +584,7 @@ function renderAccounts() {
 	if (!state.data) { rowCache.clear(); $("acct-list").innerHTML = loadingHtml(); return; }
 	const keys = new Set(state.data.accounts.map((a) => a.key));
 	for (const key of [...state.expanded]) if (!keys.has(key)) state.expanded.delete(key);
-	patchList($("acct-list"), state.data.accounts, rowHtml, rowCache);
+	patchList($("acct-list"), sortedAccounts(), rowHtml, rowCache);
 	fitCharts();
 }
 function renderConnect() {
@@ -424,6 +602,8 @@ function renderAll() { renderSummary(); renderAccounts(); renderConnect(); tick(
 
 async function load(force) {
 	$("refresh").disabled = true;
+	state.loading = true;
+	tickCountdown();
 	try {
 		state.data = await api("/api/accounts" + (force ? "?refresh=1" : ""));
 		state.offline = false;
@@ -434,6 +614,21 @@ async function load(force) {
 	renderAll();
 	fitCharts(true); // the lines end at "now": redraw on every fresh answer
 	$("refresh").disabled = false;
+	state.loading = false;
+	state.nextRefreshAt = Date.now() + REFRESH_MS;
+	tickCountdown();
+}
+
+/** The "next refresh in 42 s" text; when it runs out, this tick triggers the automatic refresh itself. */
+function tickCountdown() {
+	const el = $("countdown");
+	if (state.loading) {
+		el.textContent = "refreshing…";
+	} else {
+		const left = Math.max(0, Math.ceil((state.nextRefreshAt - Date.now()) / 1000));
+		if (!left) return load(false);
+		el.textContent = `next refresh in ${left} s`;
+	}
 }
 
 /* ---------- events ---------- */
@@ -458,10 +653,58 @@ async function runAction(btn) {
 document.addEventListener("click", (e) => {
 	const copy = e.target.closest("[data-copy]");
 	if (copy) return copyText(copy.dataset.copy, copy, "Copy");
+	const seg = e.target.closest("[data-range]");
+	if (seg && seg.getAttribute("aria-pressed") !== "true") {
+		state.range = seg.dataset.range;
+		try { localStorage.setItem("chartRange", state.range); } catch {}
+		renderAccounts(); // fresh row HTML carries the new aria-pressed; charts redraw at the new range
+		return;
+	}
+	const rename = e.target.closest("[data-rename]");
+	if (rename) return startRename(rename.dataset.rename);
 	const btn = e.target.closest("[data-act]");
 	if (btn) return btn.disabled ? undefined : runAction(btn);
 	const row = e.target.closest(".row[data-key]");
 	if (row) setExpanded(row.dataset.key, row.getAttribute("aria-expanded") !== "true");
+});
+
+/* ---------- nicknames ---------- */
+/** Open the inline nickname editor for one account and focus its input. */
+function startRename(key) {
+	if (!state.data?.accounts.some((x) => x.key === key)) return;
+	state.renaming = key;
+	refreshRow(key);
+	const input = $("acct-body-" + domId(key))?.querySelector(".rename-input");
+	if (input) {
+		input.focus();
+		if (input.value) input.select();
+	}
+}
+
+function cancelRename(key) {
+	state.renaming = null;
+	refreshRow(key);
+	$("acct-body-" + domId(key))?.querySelector("[data-rename]")?.focus();
+}
+
+/** Save the nickname (an empty value clears it); errors go through the same alert as every other action. */
+async function saveRename(key, raw) {
+	state.renaming = null;
+	const r = await api(`/api/label?key=${encodeURIComponent(key)}&name=${encodeURIComponent(raw)}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
+	if (r.error) alert(r.error);
+	rowCache.delete(key);
+	await load(false);
+}
+
+/* The rename editor's keys: Enter saves, Esc cancels, blur saves. Both key handlers close the
+editor first, so the blur that removing the input may fire never saves a second time. */
+document.addEventListener("keydown", (e) => {
+	if (!e.target.matches?.(".rename-input") || !state.renaming) return;
+	if (e.key === "Enter") { e.preventDefault(); saveRename(state.renaming, e.target.value); }
+	else if (e.key === "Escape") { e.preventDefault(); cancelRename(state.renaming); }
+});
+document.addEventListener("focusout", (e) => {
+	if (e.target.matches?.(".rename-input") && e.target.isConnected && state.renaming) saveRename(state.renaming, e.target.value);
 });
 
 /** Clipboard with a fallback for when the Clipboard API is refused; never throws. */
@@ -557,7 +800,7 @@ $("login-open").onclick = async () => {
 $("login-copy").onclick = () => copyText($("login-url").textContent, $("login-copy"), "Copy link");
 
 /* ---------- boot ---------- */
-/** `#<tab>` plus optional screenshot hooks (`&expand=…`, `&login=1`). */
+/** `#<tab>` plus optional screenshot hooks (`&expand=…`, `&range=…`, `&login=1`). */
 function readHash() {
 	const [raw = "", ...params] = location.hash.slice(1).split("&");
 	const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -567,24 +810,42 @@ function readHash() {
 }
 function applyHook(hook) {
 	if (!state.data) return;
+	let rerender = false;
+	if (hook.range === "week" || hook.range === "day") { state.range = hook.range; rerender = true; } // never stored
 	if (hook.expand) {
 		const keys = new Set(state.data.accounts.map((a) => a.key));
 		state.expanded = new Set((hook.expand === "all" ? [...keys] : hook.expand.split(",")).filter((k) => keys.has(k)));
-		renderAll();
+		rerender = true;
 	}
+	if (rerender) renderAll();
 	if (hook.login === "1" && state.data.demo) startLogin();
 }
 
 const boot = readHash();
 let stored = "accounts";
 try { stored = localStorage.getItem("tab") || "accounts"; } catch {}
+try { state.sort = localStorage.getItem("sort") === "name" ? "name" : "quota"; } catch {}
+try { state.hideNoPlan = localStorage.getItem("hideNoPlan") === "1"; } catch {}
+try { state.range = localStorage.getItem("chartRange") === "week" ? "week" : "day"; } catch {}
+$("sort-select").value = state.sort;
+$("hide-no-plan").checked = state.hideNoPlan;
+$("sort-select").onchange = (e) => {
+	state.sort = e.target.value;
+	try { localStorage.setItem("sort", state.sort); } catch {}
+	renderAccounts();
+};
+$("hide-no-plan").onchange = (e) => {
+	state.hideNoPlan = e.target.checked;
+	try { localStorage.setItem("hideNoPlan", state.hideNoPlan ? "1" : "0"); } catch {}
+	renderAccounts();
+};
 showTab(boot.tab ?? (TABS.includes(stored) ? stored : "accounts"));
 document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 document.querySelector(".tabs").addEventListener("keydown", onTabKey);
 $("refresh").onclick = () => load(true);
 window.addEventListener("resize", () => fitCharts());
 setInterval(tick, 5000);
-setInterval(() => load(false), REFRESH_MS);
+setInterval(tickCountdown, 1000);
 setInterval(() => api("/api/ping").catch(() => {}), 20000);
 api("/api/login/status").then((s) => { showLogin(s); if (s?.state === "waiting") pollLogin(); }).catch(() => {});
 renderAll();

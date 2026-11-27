@@ -13,6 +13,7 @@
 	<div class="topbar-row">
 		<h1 class="app-title">ZCode Accounts</h1>
 		<span class="updated" id="updated">loading…</span>
+		<span class="countdown" id="countdown" role="timer" aria-label="Time until the next automatic refresh">refreshing…</span>
 		<button class="btn btn-icon" id="refresh" type="button" title="Refresh now" aria-label="Refresh now">
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 8a6 6 0 1 1-6-6c1.7 0 3.3.7 4.5 1.8L14 5.3"/><path d="M14 2v3.3h-3.3"/></svg>
 		</button>
@@ -26,6 +27,19 @@
 
 <main id="tab-accounts" class="panel" role="tabpanel" aria-labelledby="tab-btn-accounts">
 	<section class="summary" id="summary" aria-label="All accounts"></section>
+	<div class="toolbar" id="acct-toolbar">
+		<label class="toolbar-field" for="sort-select">
+			<span class="toolbar-label">Sort</span>
+			<select class="toolbar-select" id="sort-select">
+				<option value="quota">Most quota left</option>
+				<option value="name">Name</option>
+			</select>
+		</label>
+		<label class="toolbar-check">
+			<input type="checkbox" id="hide-no-plan">
+			<span>Hide accounts without a plan</span>
+		</label>
+	</div>
 	<div class="acct-list" id="acct-list"></div>
 </main>
 
@@ -57,6 +71,7 @@
 	<div class="acct-list" id="connect-list"></div>
 </main>
 
+<script src="/static/forecast.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
