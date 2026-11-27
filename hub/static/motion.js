@@ -7,8 +7,10 @@
  * cleans up the listeners and classes it adds.
  *
  * API
- * ── zcaMotion.tabs(tablistEl, {panels}) → {select, sync, destroy, current}
+ * ── zcaMotion.tabs(tablistEl, {panels}) → {select, open, sync, destroy, current}
  *     Sliding pill/underline indicator + cross-fading panels.
+ *     open(panelEl) shows a panel with no tab of its own (a settings page
+ *     behind a button): no tab selected, indicator hidden, same cross-fade.
  *     Markup: tab buttons ([role=tab] or [data-tab]) inside tablistEl; panels
  *     container either passed as opts.panels or referenced from
  *     tablistEl[data-panels="<id>"]; panels linked to tabs via
@@ -230,9 +232,10 @@
 
 		/** Cross-fade panels: old fades out overlaid, new rises in (≤ 4px). */
 		function showPanel(tabEl, animate) {
-			if (!panelBox) return;
-			const target = panelFor(tabEl);
-			if (!target) return;
+			showPanelEl(panelFor(tabEl), animate);
+		}
+		function showPanelEl(target, animate) {
+			if (!panelBox || !target) return;
 			currentPanel = target;
 			const canMove = animate && WAAPI && !isStatic() && !prefersReduced();
 			for (const p of Array.from(panelBox.children)) {
@@ -270,15 +273,30 @@
 				? ts.find((x) => x.dataset.tab === t || x.id === t || x.textContent.trim() === t)
 				: t;
 			if (!tab || tab === currentTab) return;
+			const fromNone = currentTab === null;
 			currentTab = tab;
 			for (const x of ts) x.setAttribute("aria-selected", x === tab ? "true" : "false");
-			place(tab, animate);
+			ind.style.opacity = "";
+			place(tab, animate && !fromNone); // back from a tab-less panel: the indicator reappears in place
 			showPanel(tab, animate);
 		}
 
-		/** External aria-selected / class changes land here. */
+		/**
+		 * Show a panel that has no tab (a settings page opened from a button):
+		 * no tab is selected, the indicator hides, panels cross-fade as usual.
+		 * Selecting any tab afterwards returns to the normal state.
+		 */
+		function open(panelEl, animate = true) {
+			if (!panelEl) return;
+			currentTab = null;
+			for (const x of tabEls()) x.setAttribute("aria-selected", "false");
+			ind.style.opacity = "0";
+			showPanelEl(panelEl, animate);
+		}
+
+		/** External aria-selected / class changes land here. Nothing selected (a tab-less panel is open) is left alone. */
 		function sync(animate = true) {
-			const act = active();
+			const act = tabEls().find((t) => t.getAttribute("aria-selected") === "true" || t.classList.contains("on") || t.classList.contains("active"));
 			if (act && act !== currentTab) select(act, animate);
 		}
 
@@ -300,6 +318,7 @@
 
 		return {
 			select,
+			open,
 			sync,
 			destroy() { mo.disconnect(); window.removeEventListener("resize", onResize); },
 			get current() { return currentTab; },

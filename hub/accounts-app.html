@@ -14,7 +14,9 @@
 	<div class="topbar-row">
 		<h1 class="app-title">ZCode Accounts</h1>
 		<span class="updated" id="updated">loading…</span>
-		<span class="countdown" id="countdown" role="timer" aria-label="Time to next refresh">refreshing…</span>
+		<button class="btn btn-icon" id="settings-btn" type="button" title="Settings" aria-label="Settings" aria-pressed="false" aria-controls="tab-settings">
+			<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+		</button>
 		<button class="btn btn-icon" id="refresh" type="button" title="Refresh now" aria-label="Refresh now">
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 8a6 6 0 1 1-6-6c1.7 0 3.3.7 4.5 1.8L14 5.3"/><path d="M14 2v3.3h-3.3"/></svg>
 		</button>
@@ -34,8 +36,8 @@
 			<span class="toolbar-label" id="sort-label">Sort</span>
 			<div class="seg" id="sort-seg" role="group" aria-labelledby="sort-label">
 				<button class="seg-btn" type="button" data-sort="quota" title="Highest % left first">Most left</button>
-				<button class="seg-btn" type="button" data-sort="least" title="Lowest % left first">Least left</button>
-				<button class="seg-btn" type="button" data-sort="runout" title="Accounts on pace to run out before the refill first, earliest first">Runs out first</button>
+				<button class="seg-btn" type="button" data-sort="use" title="Accounts with the most tokens that would expire unused first, then highest % left">Use first</button>
+				<button class="seg-btn" type="button" data-sort="recent" title="Accounts in use first, then by last use">Recently used</button>
 				<button class="seg-btn" type="button" data-sort="name" title="Alphabetical">Name</button>
 			</div>
 		</div>
@@ -50,9 +52,9 @@
 <main id="tab-add" class="panel" role="tabpanel" aria-labelledby="tab-btn-add" hidden>
 	<div class="card">
 		<ol class="steps">
-			<li>Click <b>Start sign-in</b> — the page opens in your browser.</li>
-			<li>If that browser already has this account signed in, use a <b>private window</b> instead.</li>
-			<li>Accounts with a plan connect to T3 Code automatically.</li>
+			<li>Click <b>Start sign-in</b>. The sign-in page opens in your browser.</li>
+			<li id="login-step-private">If that browser is signed in to a different Z.AI account, open the link in a private window instead.</li>
+			<li>Accounts with a plan connect to T3 Code on their own. You can turn that off in Settings.</li>
 		</ol>
 		<div class="btn-row">
 			<button class="btn btn-primary" id="login-start" type="button">Start sign-in</button>
@@ -69,12 +71,51 @@
 		</div>
 		<div class="btn-row"><button class="btn" id="login-cancel" type="button" hidden>Cancel</button></div>
 	</div>
-	<p class="hint">Each account has its own sign-in; subagents, skills and plugins are shared with every account.</p>
+	<p class="hint">Every account uses your subagents, skills and plugins. Only the sign-in is separate.</p>
 </main>
 
 <main id="tab-connect" class="panel" role="tabpanel" aria-labelledby="tab-btn-connect" hidden>
-	<p class="hint">Accounts with a plan connect when added; otherwise press <b>Connect to T3 Code</b>. T3 Code lists each one as “ZCode · name” in its model menu — picking that provider in a chat moves the chat to that account.</p>
+	<p class="hint">Accounts with a plan connect when you add them. For any other account, press <b>Connect to T3 Code</b>. Each one shows up in T3 Code's model menu as "ZCode · name". Pick it in a chat to move that chat to the account.</p>
 	<div class="acct-list" id="connect-list"></div>
+</main>
+
+<main id="tab-settings" class="panel" aria-label="Settings" hidden>
+	<div class="card settings" id="settings-form">
+		<div class="set-row">
+			<div class="set-text"><span class="set-name" id="set-close">When I close the window</span><span class="hint">In the tray the app keeps checking quotas, so "In use" and the forecasts stay current.</span></div>
+			<div class="seg" role="group" aria-labelledby="set-close">
+				<button class="seg-btn" type="button" data-set="closeToTray" data-val="true">Keep in tray</button>
+				<button class="seg-btn" type="button" data-set="closeToTray" data-val="false">Quit</button>
+			</div>
+		</div>
+		<div class="set-row">
+			<div class="set-text"><span class="set-name" id="set-refresh">Refresh every</span></div>
+			<div class="seg" role="group" aria-labelledby="set-refresh">
+				<button class="seg-btn" type="button" data-set="refreshSec" data-val="30">30 s</button>
+				<button class="seg-btn" type="button" data-set="refreshSec" data-val="60">1 min</button>
+				<button class="seg-btn" type="button" data-set="refreshSec" data-val="120">2 min</button>
+				<button class="seg-btn" type="button" data-set="refreshSec" data-val="300">5 min</button>
+				<button class="seg-btn" type="button" data-set="refreshSec" data-val="600">10 min</button>
+			</div>
+		</div>
+		<div class="set-row">
+			<div class="set-text"><span class="set-name" id="set-low">Mark an account Low below</span></div>
+			<div class="seg" role="group" aria-labelledby="set-low">
+				<button class="seg-btn" type="button" data-set="lowPct" data-val="10">10%</button>
+				<button class="seg-btn" type="button" data-set="lowPct" data-val="20">20%</button>
+				<button class="seg-btn" type="button" data-set="lowPct" data-val="30">30%</button>
+			</div>
+		</div>
+		<label class="set-row set-check">
+			<span class="set-text"><span class="set-name">Start with Windows</span><span class="hint">Starts in the tray when you sign in to Windows.</span></span>
+			<input type="checkbox" data-set="startWithWindows">
+		</label>
+		<label class="set-row set-check">
+			<span class="set-text"><span class="set-name">Connect new accounts to T3 Code</span><span class="hint">Accounts with a plan show up in T3 Code as soon as you add them.</span></span>
+			<input type="checkbox" data-set="autoConnect">
+		</label>
+	</div>
+	<p class="hint set-status" id="settings-status" role="status"></p>
 </main>
 </div>
 

@@ -1,5 +1,5 @@
 /**
- * screenshot.mjs — renders the app in DEMO mode (made-up accounts, nothing
+ * screenshot.mjs: renders the app in DEMO mode (made-up accounts, nothing
  * real touched) and saves a PNG of every tab in dark and light theme.
  *
  * Usage: node hub/screenshot.mjs [outDir] [--port 47400] [--height 820] [--expand] [--login] [--empty]
@@ -74,7 +74,7 @@ async function clearDemoAccounts() {
 	}
 }
 
-// Throwaway Edge profile in the OS temp dir — the outDir is a deliverable (docs/screens/...) and must stay clean.
+// Throwaway Edge profile in the OS temp dir. The outDir is a deliverable (docs/screens/...) and must stay clean.
 const profile = mkdtempSync(path.join(tmpdir(), "zca-shots-"));
 for (const theme of ["dark", "light"]) {
 	for (const shot of shots) {
