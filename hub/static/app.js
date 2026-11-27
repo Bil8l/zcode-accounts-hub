@@ -244,12 +244,25 @@ function chartSvg(a, width) {
 		const gy = Math.round(y(f)) + 0.5;
 		return `<line x1="${padL}" x2="${width - padR}" y1="${gy}" y2="${gy}" style="stroke:var(--line)"/><text x="${padL - 6}" y="${y(f)}" dy=".32em" text-anchor="end">${f * 100}</text>`;
 	}).join("");
-	const n = t1 - t0 > 26 * 3600e3 ? 5 : 3; // the week view gets a tick per day
-	const anchors = ["start", "middle", "middle", "middle", "end"];
-	const ticks = Array.from({ length: n }, (_, i) => {
-		const t = t0 + ((t1 - t0) * i) / (n - 1);
-		return `<text x="${x(t).toFixed(1)}" y="${H - 4}" text-anchor="${anchors[i] ?? "middle"}">${esc(fmtTick(t, t1 - t0))}</text>`;
-	}).join("");
+	let ticks;
+	if (t1 - t0 > 26 * 3600e3) {
+		// Week view: a faint line at each local midnight, labelled with the day it starts.
+		const days = [];
+		const d = new Date(t0);
+		d.setHours(24, 0, 0, 0);
+		for (; d.getTime() < t1; d.setDate(d.getDate() + 1)) days.push(d.getTime());
+		ticks = days.map((t) => {
+			const tx = x(t).toFixed(1);
+			const label = x(t) < width - padR - 14 ? `<text x="${tx}" y="${H - 4}" text-anchor="start" dx="3">${esc(new Date(t).toLocaleDateString([], { weekday: "short" }))}</text>` : "";
+			return `<line x1="${tx}" x2="${tx}" y1="${padT}" y2="${H - padB}" style="stroke:var(--line)"/>${label}`;
+		}).join("");
+	} else {
+		const anchors = ["start", "middle", "end"];
+		ticks = [0, 1, 2].map((i) => {
+			const t = t0 + ((t1 - t0) * i) / 2;
+			return `<text x="${x(t).toFixed(1)}" y="${H - 4}" text-anchor="${anchors[i]}">${esc(fmtTick(t, t1 - t0))}</text>`;
+		}).join("");
+	}
 	const lines = series.map((s) => {
 		const i = s.pts.findIndex((p) => p[0] >= t0);
 		if (i < 0) return "";
