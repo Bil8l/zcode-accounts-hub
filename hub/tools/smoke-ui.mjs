@@ -6,12 +6,13 @@
  *
  *   forecast lines (expanded + collapsed hint) · sort & filter (+ persistence)
  *   chart range switch + keyboard readout · nicknames (set / show / clear /
- *   connect-tab provider name / T3 status) · refresh countdown (ticks, resets)
- *   expand/collapse (grid-rows height) · connect (spinner→check→idle) ·
- *   disconnect · two-step remove (dissolve) · sign-in start/cancel · copy
- *   buttons · toasts on connect / disconnect / remove / label save / refused
- *   action · sliding tab indicator · first-load stagger · no alert() dialogs ·
- *   the same core flow again under prefers-reduced-motion · zero console errors
+ *   connect-tab provider name / T3 status) · settings (gear, save, reload; the
+ *   countdown is gone) · expand/collapse (grid-rows height) · connect
+ *   (spinner→check→idle) · disconnect · two-step remove (dissolve) · sign-in
+ *   start/cancel · open-in-browser buttons · empty state · copy buttons ·
+ *   toasts on connect / disconnect / remove / label save / refused action ·
+ *   sliding tab indicator · first-load stagger · no alert() dialogs · the same
+ *   core flow again under prefers-reduced-motion · zero console errors
  *
  * Usage: node hub/tools/smoke-ui.mjs
  * Starts its own demo server on a random port and a throwaway Edge profile —
@@ -129,6 +130,23 @@ try {
 			await sleep(150);
 		}
 	}
+	/**
+	 * Whether the page is drawing frames. Windows can mark the invisible headless window as covered
+	 * (visibilityState "hidden"), which freezes CSS transitions and animations, so an animated size
+	 * or position never settles then. That made the old pixel waits flaky.
+	 */
+	const drawing = () => evalJs(`document.visibilityState === "visible"`);
+	/** Poll an animated pixel value until ok(value). Returns null if the page stops drawing: the caller then checks state only. */
+	async function settledValue(expression, ok, timeoutMs = 2500) {
+		const t0 = Date.now();
+		for (;;) {
+			if (!(await drawing())) return null;
+			const v = await evalJs(expression);
+			if (ok(v) || Date.now() - t0 > timeoutMs) return v;
+			await sleep(100);
+		}
+	}
+	const notDrawing = "page not drawing frames: state checked, pixels skipped";
 	async function navigate() {
 		// The old page satisfies "readyState complete", so gate on the new page's load event.
 		// Navigating to the very same URL (hash included) is same-document, so reload instead.
@@ -151,33 +169,61 @@ try {
 
 	await navigate();
 
-	/* 1. burn-rate forecast */
-	await evalJs(`(() => { document.querySelector('[data-acct="main"] .row').click(); document.querySelector('[data-acct="acct-demo-low"] .row').click(); })()`);
+	/* 1. burn-rate forecast: warn when a grant's tokens would expire unused, never when a balance runs out */
+	await evalJs(`(() => { for (const k of ["main", "acct-demo-stock", "acct-demo-low"]) document.querySelector('[data-acct="' + k + '"] .row').click(); })()`);
 	check("forecast script loaded before app.js", await evalJs("!!window.zcaForecast"));
-	const mainTxt = await evalJs(`document.getElementById('acct-body-main').textContent`);
-	check("main balance forecasts 'Lasts until the refill'", mainTxt.includes("Lasts until the refill"));
-	const lowBody = `document.getElementById('acct-body-acct-demo-low')`;
-	const lowTxt = await evalJs(`${lowBody}.textContent`);
-	check("Mira Low GLM-5.4 forecasts 'At this pace: empty around …'", /At this pace: empty around \d{1,2}:\d{2}/.test(lowTxt));
-	check("the runs-out-early forecast is styled as low", await evalJs(`!!${lowBody}.querySelector('.bal-forecast.is-low')`));
-	const hint = await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row-hint')?.textContent ?? ""`);
-	check("collapsed row shows the 'empty ~time' hint", /^empty ~\d{1,2}:\d{2}(\s?[AP]M)?$/.test(hint), JSON.stringify(hint));
+	const forecasts = (k) => evalJs(`[...document.querySelectorAll('#acct-body-${k} .bal-forecast')].map(e => (e.classList.contains('is-low') ? "WARN " : "") + e.textContent)`);
+	const hintOf = (k) => evalJs(`document.querySelector('[data-acct="${k}"] .row-hint')?.textContent ?? ""`);
+	const mainFc = await forecasts("main");
+	check("Lev's daily balances forecast 'Lasts until the refill', no warning", mainFc.filter((t) => t === "Lasts until the refill").length === 2, JSON.stringify(mainFc));
+	check("Lev's Weekend Build (behind pace) warns: tokens left at the end, pace needed vs now",
+		mainFc.some((t) => /^WARN ~\d+(\.\d+)?M will expire unused (at|on) .+\. Needs ~3\.87M\/h to use it all, now ~1\.5M\/h\.$/.test(t)), JSON.stringify(mainFc));
+	check("Lev's collapsed row shows the '~…M expire unused' hint", /^~14\d(\.\d+)?M expire unused$/.test(await hintOf("main")), JSON.stringify(await hintOf("main")));
+	const stockFc = await forecasts("acct-demo-stock");
+	check("Stock's Weekend Build (on pace) gets a calm 'all used by' note", stockFc.length === 1 && /^On pace: all used by ~.+\d{1,2}:\d{2}/.test(stockFc[0]), JSON.stringify(stockFc));
+	check("Stock's row has no warning hint", (await hintOf("acct-demo-stock")) === "");
+	const lowFc = await forecasts("acct-demo-low");
+	check("Mira's fast daily burn still reads 'At this pace: empty around …'", lowFc.some((t) => /^At this pace: empty around \d{1,2}:\d{2}/.test(t)), JSON.stringify(lowFc));
+	check("running out early is not a warning (daily plans never warn)", !lowFc.some((t) => t.startsWith("WARN")) && (await hintOf("acct-demo-low")) === "", JSON.stringify(lowFc));
+	await evalJs(`(() => { for (const k of ["main", "acct-demo-stock", "acct-demo-low"]) document.querySelector('[data-acct="' + k + '"] .row').click(); })()`);
 
 	/* 2. sort & filter */
 	const QUOTA_ORDER = ["acct-demo-stock", "main", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	const order0 = await evalJs(rows());
-	check("default sort 'Most quota left' (stock 99.98% > main 98.4% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
+	check("default sort 'Most quota left' (stock 83.3% > main 80% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
 	check("accounts without balances sort last", order0.slice(3).every((k) => ["acct-demo-empty", "acct-demo-out", "acct-demo-dup"].includes(k)), JSON.stringify(order0.slice(3)));
-	await evalJs(`(() => { const s = document.getElementById('sort-select'); s.value = 'name'; s.dispatchEvent(new Event('change')); })()`);
-	await sleep(100);
+	const pressedSort = () => evalJs(`[...document.querySelectorAll('#sort-seg [aria-pressed="true"]')].map(b => b.dataset.sort)`);
+	const sortBy = async (key) => { await evalJs(`document.querySelector('#sort-seg [data-sort="${key}"]').click()`); await sleep(100); };
+	check("sort is a row of buttons, 'Most left' pressed by default", JSON.stringify(await pressedSort()) === '["quota"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
+	check("'Least left' and 'Runs out first' are gone", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"], #sort-seg [data-sort="runout"]')`));
+	// Use first: Lev is the only account with tokens that would expire unused; the rest follow most % left, no-plan last.
+	const USE_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	await sortBy("use");
+	check("use-first sort puts the 'expire unused' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(USE_ORDER), JSON.stringify(await evalJs(rows())));
+	check("the use-first button reads 'Use first'", (await evalJs(`document.querySelector('#sort-seg [data-sort="use"]').textContent`)) === "Use first");
+	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	// Recently used: Lev (in use, 40 s) > Stock (in use, 2 min) > Mira (used 25 min ago) > never used, by name.
+	const RECENT_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	await sortBy("recent");
+	check("recently-used sort: in use first, then by last use", JSON.stringify(await evalJs(rows())) === JSON.stringify(RECENT_ORDER), JSON.stringify(await evalJs(rows())));
+	const usedText = (k) => evalJs(`document.querySelector('[data-acct="${k}"] .row-name')?.textContent ?? ""`);
+	check("accounts in use show an 'In use' tag", (await evalJs(`[...document.querySelectorAll('#acct-list .tag-live')].map(t => t.closest('.acct').dataset.acct).sort().join()`)) === "acct-demo-stock,main");
+	check("other used accounts show 'used … ago'", /used 2\d min ago$/.test(await usedText("acct-demo-low")), JSON.stringify(await usedText("acct-demo-low")));
+	check("never-used accounts show neither", !/In use|used /.test(await usedText("acct-demo-empty")));
+	await sortBy("name");
 	const NAME_ORDER = ["acct-demo-out", "main", "acct-demo-low", "acct-demo-empty", "acct-demo-dup", "acct-demo-stock"];
 	const order1 = await evalJs(rows());
 	check("name sort reorders rows", JSON.stringify(order1) === JSON.stringify(NAME_ORDER), JSON.stringify(order1));
 	await navigate();
-	check("sort choice remembered after reload", (await evalJs(`document.getElementById('sort-select').value`)) === "name");
+	check("sort choice remembered after reload", JSON.stringify(await pressedSort()) === '["name"]', JSON.stringify(await pressedSort()));
 	check("sorted order restored after reload", JSON.stringify(await evalJs(rows())) === JSON.stringify(NAME_ORDER), JSON.stringify(await evalJs(rows())));
-	await evalJs(`(() => { const s = document.getElementById('sort-select'); s.value = 'quota'; s.dispatchEvent(new Event('change')); })()`);
-	await sleep(100);
+	await sortBy("use");
+	await navigate();
+	check("a new sort ('use') is remembered after reload too", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	await evalJs(`localStorage.setItem("sort", "runout")`);
+	await navigate();
+	check("a saved 'runout' (the old name) opens as 'Use first'", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	await sortBy("quota");
 	await evalJs(`(() => { const c = document.getElementById('hide-no-plan'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
 	await sleep(100);
 	check("hide-no-plan keeps only the three accounts with plans", JSON.stringify(await evalJs(rows())) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(await evalJs(rows())));
@@ -246,8 +292,8 @@ try {
 		return seen;
 	})()`);
 	check("connect button runs loading → check → idle", morph.includes("loading") && morph.includes("done") && morph.includes("idle"), JSON.stringify(morph));
-	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent?.includes('ZCode · Mira the Burner')`, "connect to finish");
-	check("T3 status shows 'ZCode · <nickname>' after connect", true);
+	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Connected'`, "connect to finish");
+	check("T3 status shows 'Connected' after connect", true);
 	check("connect raises a success toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-success')`));
 	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="disconnect"]').click()`);
 	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Not in T3 Code'`, "disconnect to finish");
@@ -258,72 +304,112 @@ try {
 	await waitFor(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent === 'Mira Low'`, "original name to come back");
 	check("clearing the nickname restores the original name", true);
 
-	/* 5. refresh countdown */
-	const cd0 = await evalJs(`document.getElementById('countdown').textContent`);
-	check("countdown reads 'next refresh in N s'", /^next refresh in \d+ s$/.test(cd0), JSON.stringify(cd0));
-	await sleep(2200);
-	const cd1 = await evalJs(`document.getElementById('countdown').textContent`);
-	const n0 = Number(cd0.match(/\d+/)?.[0]), n1 = Number(cd1.match(/\d+/)?.[0]);
-	check("countdown ticks down", n1 < n0, `${cd0} -> ${cd1}`);
+	/* 5. settings (gear button; the countdown is gone) */
+	check("no refresh countdown on the main page", await evalJs(`!document.getElementById('countdown') && !/next refresh/.test(document.querySelector('.topbar').textContent)`));
+	await evalJs(`document.getElementById('settings-btn').click()`);
+	// Settings cross-fades in like a tab, so the old panel is gone only once its fade ends.
+	await waitFor(`!document.getElementById('tab-settings').hidden && document.getElementById('tab-accounts').hidden`, "Settings to replace the Accounts panel");
+	check("gear opens Settings and shows as pressed", await evalJs(`document.getElementById('settings-btn').getAttribute('aria-pressed') === 'true'`));
+	check("no tab reads as selected while Settings is open", await evalJs(`![...document.querySelectorAll('.tab')].some(t => t.getAttribute('aria-selected') === 'true')`));
+	check("the tab underline hides while Settings is open", await evalJs(`getComputedStyle(document.querySelector('.zca-tab-indicator')).opacity === '0'`));
+	const pressedSet = (k) => evalJs(`[...document.querySelectorAll('#settings-form [data-set="${k}"][aria-pressed="true"]')].map(b => b.dataset.val).join()`);
+	check("defaults: keep in tray, refresh every 1 min, Low below 20%", (await pressedSet("closeToTray")) === "true" && (await pressedSet("refreshSec")) === "60" && (await pressedSet("lowPct")) === "20", [await pressedSet("closeToTray"), await pressedSet("refreshSec"), await pressedSet("lowPct")].join(" / "));
+	check("defaults: Start with Windows off, Connect new accounts on", await evalJs(`!document.querySelector('[data-set="startWithWindows"]').checked && document.querySelector('[data-set="autoConnect"]').checked`));
+	await evalJs(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="300"]').click()`);
+	await waitFor(`document.getElementById('settings-status').textContent === 'Saved.'`, "the refresh setting to save");
+	check("choosing 5 min saves and shows as pressed", (await pressedSet("refreshSec")) === "300");
+	await evalJs(`document.querySelector('#settings-form [data-set="autoConnect"]').click()`);
+	await waitFor(`document.getElementById('settings-status').textContent === 'Saved.'`, "the checkbox to save");
+	const saved = await evalJs(`fetch('/api/settings', { headers: { 'x-app-token': window.ZCA_TOKEN } }).then(r => r.json())`);
+	check("the server keeps the settings", saved.refreshSec === 300 && saved.autoConnect === false, JSON.stringify(saved));
+	await navigate(); // lands on #accounts
+	await evalJs(`document.getElementById('settings-btn').click()`);
+	await waitFor(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="300"]').getAttribute('aria-pressed') === 'true'`, "saved settings after reload");
+	check("settings survive a reload", true);
+	await evalJs(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="60"]').click()`);
+	await waitFor(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="60"]').getAttribute('aria-pressed') === 'true'`, "refresh back to 1 min");
+	await evalJs(`document.querySelector('#settings-form [data-set="autoConnect"]').click()`);
+	await waitFor(`document.querySelector('[data-set="autoConnect"]').checked`, "autoConnect back on");
+	await evalJs(`document.getElementById('settings-btn').click()`);
+	await waitFor(`!document.getElementById('tab-accounts').hidden && document.getElementById('tab-settings').hidden`, "the Accounts panel to come back");
+	check("gear again goes back to the last tab", await evalJs(`document.getElementById('settings-btn').getAttribute('aria-pressed') === 'false' && document.getElementById('tab-btn-accounts').getAttribute('aria-selected') === 'true'`));
+	check("the tab underline is back under Accounts", await evalJs(`getComputedStyle(document.querySelector('.zca-tab-indicator')).opacity !== '0'`));
 	await evalJs(`document.getElementById('refresh').click()`);
-	const busy = await evalJs(`document.getElementById('countdown').textContent`);
-	check("countdown shows 'refreshing…' during the load", busy === "refreshing…" || /^next refresh in \d+ s$/.test(busy), JSON.stringify(busy));
 	await waitFor(`!document.getElementById('refresh').disabled`, "manual refresh to finish", 15_000);
-	const cd2 = await evalJs(`document.getElementById('countdown').textContent`);
-	check("countdown resets after a manual refresh", /^next refresh in (5\d|60) s$/.test(cd2), JSON.stringify(cd2));
+	check("manual refresh still works", true);
 
 	/* 6. existing flows */
-	// Fresh 60 s auto-refresh window: the reload below re-arms the countdown so
+	// Fresh 60 s read window: the reload below restarts the next-read schedule so
 	// it can't re-render rows in the middle of this section's checks.
-	await navigate();
-	// main may still be open from the chart tests — collapse it first so the cycle below starts closed
-	await evalJs(`(() => { const r = document.querySelector('[data-acct="main"] .row'); if (r.getAttribute('aria-expanded') === 'true') r.click(); })()`);
-	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height < 1`, "main to start closed", 2000).catch(() => {});
-	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height > 40`, "main to expand", 2500);
-	const open1 = await evalJs(`document.getElementById('acct-body-main').getBoundingClientRect().height`);
-	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height < 1
-		&& !document.getElementById('acct-body-main').classList.contains('zca-open')`, "main to collapse", 2500);
-	check("expand/collapse still works (grid-rows height)", open1 > 40, `${open1}`);
+	await navigate(); // rows start closed after a reload
+	// Wait on the row's state, then measure the height only while the page draws frames: Windows can
+	// mark the invisible headless window as covered, which freezes CSS transitions (the old flaky wait).
+	const mainRow = `document.querySelector('[data-acct="main"] .row')`;
+	const mainBody = `document.getElementById('acct-body-main')`;
+	await evalJs(`${mainRow}.click()`);
+	await waitFor(`${mainBody}.classList.contains('zca-open') && ${mainRow}.getAttribute('aria-expanded') === 'true'
+		&& ${mainBody}.querySelector('.body-pad').children.length > 0`, "main to open", 2500);
+	const open1 = await settledValue(`${mainBody}.getBoundingClientRect().height`, (h) => h > 40);
+	await evalJs(`${mainRow}.click()`);
+	await waitFor(`!${mainBody}.classList.contains('zca-open') && ${mainRow}.getAttribute('aria-expanded') === 'false'`, "main to close", 2500);
+	check("expand/collapse still works (grid-rows height)", open1 === null || open1 > 40, open1 === null ? notDrawing : `${open1}`);
 	await evalJs(`document.getElementById('tab-btn-connect').click()`);
 	await evalJs(`[...document.querySelectorAll('#connect-list details')].forEach(d => d.open = true)`);
 	await evalJs(`document.querySelector('#connect-list [data-copy]').click()`);
 	await sleep(400);
 	check("copy button reacts", ["Copied", "Copy failed"].includes(await evalJs(`document.querySelector('#connect-list [data-copy]').textContent`)));
+	check("the ~/.zcode account (built-in ZCode provider) has a Disconnect button like any other", await evalJs(`!!document.querySelector('#connect-list [data-acct="main"] [data-act="disconnect"]')`));
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] .row').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
-	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]')?.textContent`)) === "Click again to remove");
+	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]')?.textContent`)) === "Confirm remove");
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
 	await waitFor(`![...document.querySelectorAll('#acct-list .acct')].some(s => s.dataset.acct === 'acct-demo-dup')`, "the duplicate row to disappear", 15_000);
 	check("two-step remove deletes the account", true);
 	check("remove raises a success toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-success')`));
 
 	/* 7. motion: error toast + dialog guard + sliding indicator */
-	// Force a failing call through the real UI: the demo server refuses to
-	// remove the main account. A remove button is injected into main's (closed)
-	// detail body and driven through the app's own click handling.
+	// Force a failing call through the real UI. Every account is removable now,
+	// so the demo server never refuses — fetch is stubbed to refuse this one
+	// remove instead, and the app's own click handling walks its error path
+	// exactly as it would with a real refusal. The remove button is injected
+	// into main's (closed) detail body.
+	await evalJs(`(() => {
+		const realFetch = window.fetch;
+		window.__zcaRealFetch = realFetch;
+		window.fetch = (input, init) => {
+			const url = String(typeof input === "string" ? input : input?.url ?? "");
+			if (url.includes("/api/remove?key=main")) {
+				return Promise.resolve(new Response(JSON.stringify({ error: "refused for the test" }), { status: 500, headers: { "Content-Type": "application/json" } }));
+			}
+			return realFetch(input, init);
+		};
+	})()`);
 	await evalJs(`(() => {
 		const pad = document.querySelector('[data-acct="main"] .body-pad');
 		pad.insertAdjacentHTML('beforeend', '<div class="actions"><button class="btn btn-danger" type="button" data-act="remove" data-key="main">Remove</button></div>');
 	})()`);
 	await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').click()`);
-	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').textContent`)) === "Click again to remove");
+	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').textContent`)) === "Confirm remove");
 	await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').click()`);
 	await waitFor(`!!document.querySelector('.zca-toast.zca-kind-error')`, "the refused remove to show an error toast", 6000);
 	check("refused action raises an error toast (role=alert)", (await evalJs(`document.querySelector('.zca-toast.zca-kind-error').getAttribute('role')`)) === "alert");
 	await waitFor(`!document.querySelector('.zca-toast')`, "the error toast to close", 8000);
+	// Restore the real fetch and take the injected button back out.
+	await evalJs(`(() => {
+		window.fetch = window.__zcaRealFetch;
+		delete window.__zcaRealFetch;
+		document.querySelector('[data-acct="main"] [data-act="remove"]')?.closest('.actions')?.remove();
+	})()`);
 
 	// The sliding indicator must end up under the active tab.
 	await evalJs(`document.getElementById('tab-btn-add').click()`);
-	await sleep(300); // 200 ms slide + settle
-	const indOff = await evalJs(`(() => {
+	const indOff = await settledValue(`(() => {
 		const i = document.querySelector('.zca-tab-indicator').getBoundingClientRect();
 		const t = document.querySelector('[aria-selected="true"]').getBoundingClientRect();
 		return [Math.abs(i.left - t.left), Math.abs(i.width - t.width)];
-	})()`);
-	check("tab indicator ends under the active tab", indOff[0] < 2 && indOff[1] < 2, JSON.stringify(indOff));
+	})()`, (o) => o[0] < 2 && o[1] < 2, 1500); // 200 ms slide
+	check("tab indicator ends under the active tab", indOff === null || (indOff[0] < 2 && indOff[1] < 2), indOff === null ? notDrawing : JSON.stringify(indOff));
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await sleep(300);
 
@@ -339,8 +425,9 @@ try {
 	}).join('|')`);
 	check("reduced motion: rows never translated on load", stagR.split("|").every((v) => Number(v) < 0.5), stagR);
 	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	await waitFor(`document.querySelector('[data-acct="main"] .body').getBoundingClientRect().height > 40`, "reduced expand to open", 2500);
-	check("reduced motion: expand still opens, without movement", true);
+	await waitFor(`document.getElementById('acct-body-main').classList.contains('zca-open')`, "reduced expand to open", 2500);
+	const openR = await settledValue(`document.getElementById('acct-body-main').getBoundingClientRect().height`, (h) => h > 40);
+	check("reduced motion: expand still opens, without movement", openR === null || openR > 40, openR === null ? notDrawing : `${openR}`);
 	await evalJs(`document.getElementById('tab-btn-connect').click()`);
 	await sleep(200);
 	const indR = await evalJs(`(() => {
@@ -369,14 +456,60 @@ try {
 	await evalJs(`document.getElementById('login-start').click()`);
 	await waitFor(`!document.getElementById('login-panel').hidden && !!document.getElementById('login-url').textContent`, "sign-in to start");
 	check("sign-in shows the authorize link", (await evalJs(`document.getElementById('login-url').textContent`)).startsWith("https://chat.z.ai/api/oauth/authorize"));
+	const openLabels = () => evalJs(`[document.getElementById('login-open').textContent, document.getElementById('login-private').textContent]`);
+	check("open buttons are named after the browser", JSON.stringify(await openLabels()) === '["Open in Chrome","Open in Chrome incognito"]', JSON.stringify(await openLabels()));
+	check("step 2 names the private button by its label", (await evalJs(`document.getElementById('login-step-private').textContent`)).includes("use Open in Chrome incognito instead"));
+	await evalJs(`document.getElementById('login-private').click()`);
+	await waitFor(`document.getElementById('login-msg').textContent.startsWith('Opened in Chrome incognito')`, "private window to open");
+	check("private open says where it opened", true);
+	await evalJs(`document.getElementById('login-open').click()`);
+	await waitFor(`/^Opened in Chrome\\. /.test(document.getElementById('login-msg').textContent)`, "normal window to open");
+	check("the two buttons keep different names after clicks", JSON.stringify(await openLabels()) === '["Open in Chrome","Open in Chrome incognito"]', JSON.stringify(await openLabels()));
 	await evalJs(`document.getElementById('login-cancel').click()`);
 	await waitFor(`document.getElementById('login-msg').textContent.includes('cancelled')`, "sign-in to cancel");
 	check("sign-in cancels", true);
+	// Every tab is in the page (hidden ones too), so this covers all of the app's text, tooltips and screen-reader labels.
+	const dashes = await evalJs(`(() => {
+		const bad = /[\\u2014\\u2013\\u201C\\u201D\\u2018\\u2019]/;
+		const out = [];
+		if (bad.test(document.body.textContent)) out.push("text: " + document.body.textContent.match(new RegExp(".{0,40}" + bad.source + ".{0,20}"))?.[0]);
+		for (const el of document.querySelectorAll("[title], [aria-label], [placeholder], [alt]")) for (const a of ["title", "aria-label", "placeholder", "alt"]) if (bad.test(el.getAttribute(a) ?? "")) out.push(a + ": " + el.getAttribute(a));
+		if (bad.test(document.title)) out.push("page title: " + document.title);
+		return out;
+	})()`);
+	check("no em dashes, en dashes or curly quotes anywhere on screen", dashes.length === 0, dashes.join(" | "));
 
-	/* 9. console + dialogs */
-	// The forced refused remove is EXPECTED to log exactly one 500 resource entry.
-	const realErrors = consoleErrors.filter((e) => !/status of 500/.test(e));
-	check("zero console errors", realErrors.length === 0, realErrors.join(" | ").slice(0, 400));
+	/* 9. empty state: /api/accounts with zero accounts, stubbed per navigation via the hash */
+	await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+	if (location.hash.includes("empty=1")) {
+		const realFetch = window.fetch;
+		window.fetch = (input, init) => {
+			const url = String(typeof input === "string" ? input : input?.url ?? "");
+			if (url.includes("/api/accounts")) {
+				return Promise.resolve(new Response(JSON.stringify({ accounts: [], history: {}, connect: {}, at: Date.now(), demo: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+			}
+			return realFetch(input, init);
+		};
+	}
+` });
+	// A hash-only URL change would be a same-document navigation, so go through
+	// about:blank to get a fresh document for the stub to apply to.
+	const blank = cdp.once("Page.loadEventFired"); // listen first: about:blank can finish loading before navigate returns
+	await cdp.send("Page.navigate", { url: "about:blank" });
+	await blank;
+	const loadedEmpty = cdp.once("Page.loadEventFired");
+	await cdp.send("Page.navigate", { url: `http://127.0.0.1:${APP_PORT}/#accounts&empty=1` });
+	await loadedEmpty;
+	await waitFor(`!!document.querySelector('#acct-list .empty [data-goto="add"]')`, "the empty-state card");
+	check("empty list shows 'No accounts yet.' with an Add account button", (await evalJs(`document.querySelector('#acct-list .empty').textContent`)).includes("No accounts yet."));
+	await evalJs(`document.querySelector('#acct-list [data-goto="add"]').click()`);
+	// The old panel hides only once its cross-fade has finished (motion panels).
+	await waitFor(`!document.getElementById('tab-add').hidden && document.getElementById('tab-accounts').hidden`, "the accounts panel to cross-fade away", 2000);
+	check("empty card's Add account opens the add tab", true);
+	check("summary strip still counts zero accounts", (await evalJs(`document.getElementById('summary').textContent`)).includes("no accounts yet"));
+
+	/* 10. console + dialogs */
+	check("zero console errors", consoleErrors.length === 0, consoleErrors.join(" | ").slice(0, 400));
 	check("no alert() dialogs ever opened", dialogCount === 0, `${dialogCount} dialog(s)`);
 
 	console.log(failures.length ? `\n${failures.length} check(s) failed:\n- ${failures.join("\n- ")}` : `\nAll ${passed} smoke checks passed.`);

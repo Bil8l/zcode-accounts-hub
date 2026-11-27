@@ -1,9 +1,10 @@
 /**
- * demo-data.mjs — made-up accounts for ZCA_DEMO=1 (design and testing).
+ * demo-data.mjs: made-up accounts for ZCA_DEMO=1 (design and testing).
  *
- * Covers every state the window must render: main account with several
- * balances, a healthy one-time grant, a nearly used-up daily balance, a used-up
- * account, an account with no plan, a signed-out account and a duplicate.
+ * Covers every state the window must render: the ~/.zcode account with several
+ * balances (connected through T3 Code's own provider, like a real install), a
+ * healthy one-time grant, a nearly used-up daily balance, a used-up account, an
+ * account with no plan, a signed-out account and a duplicate.
  * Nothing here touches real sign-ins or T3 Code settings.
  */
 const H = 3_600_000;
@@ -12,8 +13,8 @@ const TEN_MIN = 600_000;
 
 export function demoState(now = Date.now()) {
 	const sec = (ms) => Math.floor(ms / 1000);
-	// Daily refill always ~7 h ahead (on the hour), so every demo state — low,
-	// used up, fast burn — looks the same whatever time the demo runs at. A real
+	// Daily refill always ~7 h ahead (on the hour), so every demo state (low,
+	// used up, fast burn) looks the same whatever time the demo runs at. A real
 	// 16:00 UTC refill would make screenshots taken just after it all ~100%.
 	const refillMs = Math.ceil((now + 7 * H) / H) * H;
 	const nextRefill = sec(refillMs) - 1;
@@ -47,8 +48,8 @@ export function demoState(now = Date.now()) {
 			],
 			balances: [
 				bal("b1", "GLM-5.4", "ZCode Start Plan", "daily", 3_000_000, 1_840_000, 110),
-				bal("b2", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 271_500_000, 101),
-				bal("b3", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, 4_920_000, 80),
+				bal("b2", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 240_000_000, 101),
+				bal("b3", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, 4_000_000, 80),
 			],
 			t3: { connected: true, instanceId: "acpRegistry_local_acp", displayName: "ZCode", enabled: true, ours: false },
 		},
@@ -59,7 +60,7 @@ export function demoState(now = Date.now()) {
 			ok: true,
 			user: { id: "u-stock", name: "Stock B_First", email: "stock.demo@example.com" },
 			plans: [{ name: "ZCODE WEEKEND BUILD", endsAt: weekendEnd }],
-			balances: [bal("b4", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 299_950_000, 101)],
+			balances: [bal("b4", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 250_000_000, 101)],
 			t3: { connected: true, instanceId: "zcodeAcct_demo_stock", displayName: "ZCode · Stock B_First", enabled: true, ours: true },
 		},
 		{
@@ -107,11 +108,14 @@ export function demoState(now = Date.now()) {
 		},
 	];
 	// Usage history for the last 7 days: one sample every 10 min for the last
-	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs) — the line
-	// jumps back up to ~100% at each refill — and one-time balances just
-	// decline steadily. acct-demo-low's GLM-5.4 balance burns fast today (its
-	// last ~3 h), so its forecast reads "runs out before the refill"; every
-	// other line stays gentle enough to last until the refill.
+	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs). The line
+	// jumps back up to ~100% at each refill. acct-demo-low's GLM-5.4 balance
+	// burns fast today (its last ~3 h), so its forecast reads "empty around";
+	// every other daily line stays gentle enough to last until the refill.
+	// One-time grants only ever go down, at a set pace over the last 3 h:
+	// Lev's Weekend Build too slowly to use it all before it ends 62 h from now
+	// (tokens would expire unused), Stock's fast enough to use it all in time.
+	const ONE_TIME_RATE = { "main|b2": 1_500_000, "acct-demo-stock|b4": 5_000_000 }; // tokens per hour
 	const history = {};
 	const times = [];
 	for (let t = now - 7 * DAY + H; t < now - DAY; t += H) times.push(t);
@@ -125,12 +129,16 @@ export function demoState(now = Date.now()) {
 			const rate = a.key === "acct-demo-low" && b.id === "b5" ? FAST : GENTLE; // the clearly fast burn today
 			const f = (t) => {
 				if (b.period !== "daily") {
-					// One-time grant: one steady decline across the whole week.
-					const start = Math.min(1, end + Math.min(1 - end, 0.08) + 0.02);
-					return clamp01(end + (start - end) * ((now - t) / (7 * DAY)) ** 1.2 + wobble(t, seed));
+					// One-time grant: no wobble (it never goes back up), a straight
+					// tail at its set pace, and a slower decline over the week before.
+					const r = (ONE_TIME_RATE[`${a.key}|${b.id}`] ?? 0) / b.total;
+					if (t >= now - 3 * H) return clamp01(end + r * ((now - t) / H));
+					const fJoin = Math.min(1, end + r * 3);
+					const start = Math.min(1, fJoin + 0.05);
+					return clamp01(fJoin + (start - fJoin) * ((now - 3 * H - t) / (7 * DAY - 3 * H)) ** 1.2);
 				}
 				if (t >= curStart) {
-					// Today's window: back up to 100% at the refill, then down —
+					// Today's window: back up to 100% at the refill, then down:
 					// a straight tail into the current level (gentle on every
 					// account except the fast burn) and, when more than 3 h old,
 					// a front-loaded decline before it.
@@ -153,5 +161,13 @@ export function demoState(now = Date.now()) {
 			history[`${a.key}|${b.id}`] = pts;
 		}
 	}
+	// Last use (what usage.mjs reads from raw token counts on a real install):
+	// Lev and Stock are in use right now, Mira was used 25 min ago, the rest never.
+	const used = {
+		main: { at: now - 40_000, approx: false, inUse: true },
+		"acct-demo-stock": { at: now - 2 * 60_000, approx: false, inUse: true },
+		"acct-demo-low": { at: now - 25 * 60_000, approx: false, inUse: false },
+	};
+	for (const a of accounts) a.lastUsed = used[a.key] ?? null;
 	return { accounts, history };
 }

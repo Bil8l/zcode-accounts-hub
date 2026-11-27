@@ -1,17 +1,20 @@
 /**
- * screenshot.mjs — renders the app in DEMO mode (made-up accounts, nothing
+ * screenshot.mjs: renders the app in DEMO mode (made-up accounts, nothing
  * real touched) and saves a PNG of every tab in dark and light theme.
  *
- * Usage: node hub/screenshot.mjs [outDir] [--port 47400] [--height 820] [--expand] [--login]
+ * Usage: node hub/screenshot.mjs [outDir] [--port 47400] [--height 820] [--expand] [--login] [--empty]
  *   outDir defaults to hub/.screens (git-ignored).
  *   --expand  also saves accounts-expanded-<theme>.png with every row open.
  *   --login   also saves add-signin-<theme>.png with a sign-in in progress.
+ *   --empty   also saves accounts-empty-<theme>.png: every demo account removed
+ *             via the API first, so the fresh-install empty state gets shot.
  * Output: <outDir>/<tab>-<theme>.png for tab in accounts|add|connect.
  * Every shot gets a fresh demo server (and port), so no shot sees another
  * shot's sign-in or button state. Requires Microsoft Edge (installed here).
  */
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -58,13 +61,27 @@ if (args.includes("--expand")) {
 	shots.push({ name: "account-detail", hash: "#accounts&expand=acct-demo-low&range=week&static", height: Math.max(height * 2, 1100) });
 }
 if (args.includes("--login")) shots.push({ name: "add-signin", hash: "#add&login=1&static", height });
+if (args.includes("--empty")) shots.push({ name: "accounts-empty", hash: "#accounts&static", height, empty: true });
 
-const profile = path.join(outDir, ".edge-profile");
+/** Remove every demo account through the API, so the next load renders the empty state. */
+async function clearDemoAccounts() {
+	const html = await (await fetch(`http://127.0.0.1:${lastPort}/`)).text();
+	const head = { "x-app-token": html.match(/window\.ZCA_TOKEN = "([^"]+)"/)?.[1] ?? "" };
+	const { accounts } = await (await fetch(`http://127.0.0.1:${lastPort}/api/accounts`, { headers: head })).json();
+	for (const a of accounts) {
+		const r = await fetch(`http://127.0.0.1:${lastPort}/api/remove?key=${encodeURIComponent(a.key)}`, { method: "POST", headers: head });
+		if (!r.ok) throw new Error(`remove ${a.key} failed: ${r.status}`);
+	}
+}
+
+// Throwaway Edge profile in the OS temp dir. The outDir is a deliverable (docs/screens/...) and must stay clean.
+const profile = mkdtempSync(path.join(tmpdir(), "zca-shots-"));
 for (const theme of ["dark", "light"]) {
 	for (const shot of shots) {
 		const file = path.join(outDir, `${shot.name}-${theme}.png`);
 		const server = await startServer();
 		try {
+			if (shot.empty) await clearDemoAccounts();
 			execFileSync(edge, [
 				"--headless=new", "--disable-gpu", "--hide-scrollbars",
 				`--window-size=480,${shot.height}`, "--virtual-time-budget=8000",

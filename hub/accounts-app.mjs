@@ -1,31 +1,35 @@
 /**
- * accounts-app.mjs — "ZCode Accounts": a small local window that lists every
+ * accounts-app.mjs, the "ZCode Accounts" app: a small local window that lists every
  * signed-in ZCode account, shows each plan balance (left %, reset/expiry, a
  * usage line over time), signs in new accounts, and gives copy-ready values
  * for adding each account to T3 Code as its own provider.
  *
  * Run: node accounts-app.mjs            (opens the window)
  *      node accounts-app.mjs --no-open  (server only, for testing)
+ *      node accounts-app.mjs --tray     (tray icon only, no window: Start with Windows)
  *
  * Env:  ZCA_PORT=<n>   listen on another port (default 47321)
  *       ZCA_DEMO=1     made-up accounts from demo-data.mjs; every button is
- *                      simulated — no real sign-ins, files or T3 settings are
+ *                      simulated, no real sign-ins, files or T3 settings are
  *                      touched. Use this for design work and screenshots.
  *       ZCA_LABELS_FILE=<path>  where account nicknames are kept (default
- *                      ~/.zcode-accounts/labels.json — override only in tests).
+ *                      ~/.zcode-accounts/labels.json, override only in tests).
  *
  * Static assets: files in ./static are served at /static/<name>.
  *
- * Accounts are discovered, not registered: the main ~/.zcode plus every
- * folder under ~/.zcode-accounts that holds a signed-in .zcode tree.
- * Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample per
- * balance per refresh). The server binds 127.0.0.1 only, requires a per-run
- * token on every API call, and exits ~1 min after the window closes.
+ * Accounts are discovered, not registered: the main ~/.zcode (only while it
+ * holds a sign-in) plus every folder under ~/.zcode-accounts that holds a
+ * signed-in .zcode tree. Removing signs the main tree out; other folders are
+ * deleted. Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample
+ * per balance per refresh, every settings.refreshSec, window open or not).
+ * The server binds 127.0.0.1 only and requires a per-run token on every API
+ * call. With "keep running in the tray" (settings.mjs) it stays up with a tray
+ * icon (tray.ps1) after the window closes; otherwise it exits ~1 min after.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -35,6 +39,8 @@ import { demoState } from "./demo-data.mjs";
 import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
+import { lastUsed } from "./usage.mjs";
+import { clean as cleanSettings, DEFAULTS, readSettings, writeSettings } from "./settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ZCA_PORT) || 47321;
@@ -57,8 +63,11 @@ const ZCODE_BIN = "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
 const KEYRING_HOOK = path.join(HERE, "..", "keyring-resolve.mjs");
 const PROBE = path.join(HERE, "balance-probe.mjs");
 const SETUP = path.join(HERE, "setup-account.mjs");
-const CACHE_MS = 30_000;
 const IDLE_EXIT_MS = 90_000;
+// --tray: started by Windows at sign-in (Start with Windows): tray icon, no window.
+const TRAY_START = process.argv.includes("--tray");
+const NO_OPEN = process.argv.includes("--no-open") || TRAY_START;
+let settings = DEMO ? { ...DEFAULTS } : readSettings();
 const HISTORY_DAYS = 8;
 const TOKEN = randomBytes(18).toString("hex");
 
@@ -90,7 +99,9 @@ function builtinTable() {
 }
 
 function discoverAccounts() {
-	const list = [{ key: "main", folder: null, tree: MAIN_TREE, isMain: true }];
+	// The ~/.zcode tree is just another account, listed only while signed in.
+	const list = [];
+	if (existsSync(path.join(MAIN_TREE, "v2", "credentials.json"))) list.push({ key: "main", folder: null, tree: MAIN_TREE, isMain: true });
 	let names = [];
 	try {
 		names = readdirSync(ACCOUNTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
@@ -117,9 +128,39 @@ function probe(account) {
 	});
 }
 
+/*
+ * The server refreshes on its own every settings.refreshSec, window open or
+ * not (with the tray on, the app keeps running after the window closes), so
+ * the usage history and "last used" stay current. The page only reads the
+ * cache and asks again at nextAt. A read during a refresh waits for it.
+ */
 let cache = null;
-async function readAccounts(force) {
-	if (!force && cache && Date.now() - cache.at < CACHE_MS) return cache.data;
+let inflight = null;
+let refreshTimer = null;
+const refreshMs = () => settings.refreshSec * 1000;
+const nextAt = () => (cache ? cache.at + refreshMs() : Date.now());
+function scheduleRefresh() {
+	clearTimeout(refreshTimer);
+	refreshTimer = setTimeout(() => readAccounts(true).catch(() => {}), Math.max(1000, nextAt() - Date.now()));
+	refreshTimer.unref();
+}
+let forcedNext = null;
+function readAccounts(force) {
+	// A forced read needs data newer than the call (a sign-in just finished), so it runs after a refresh
+	// already under way. Every forced caller meanwhile shares that one follow-up read.
+	if (inflight && force) {
+		const again = () => { forcedNext = null; return readAccounts(true); };
+		return (forcedNext ??= inflight.then(again, again));
+	}
+	if (inflight) return inflight;
+	if (!force && cache && Date.now() - cache.at < refreshMs()) return Promise.resolve(cache.data);
+	inflight = probeAll().finally(() => {
+		inflight = null;
+		scheduleRefresh();
+	});
+	return inflight;
+}
+async function probeAll() {
 	const accounts = discoverAccounts();
 	const results = await Promise.all(accounts.map(probe));
 	const now = Date.now();
@@ -143,14 +184,35 @@ async function readAccounts(force) {
 	return data;
 }
 
+/**
+ * Drop samples older than HISTORY_DAYS (run at start). The app now records
+ * around the clock while it sits in the tray, so the file would otherwise grow
+ * without end, and every read goes through all of it.
+ */
+function trimHistory() {
+	try {
+		const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
+		const lines = readFileSync(HISTORY_FILE, "utf8").split("\n").filter(Boolean);
+		const kept = lines.filter((l) => {
+			try { return JSON.parse(l).t >= cutoff; } catch { return false; }
+		});
+		if (kept.length === lines.length) return;
+		const tmp = HISTORY_FILE + ".tmp";
+		writeFileSync(tmp, kept.join("\n") + (kept.length ? "\n" : ""));
+		renameSync(tmp, HISTORY_FILE);
+	} catch {}
+}
+
+/** { history: fraction left per balance for the charts, used: last use per account (usage.mjs) }. */
 function readHistory() {
 	const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
-	const out = {};
+	const history = {};
+	const raw = {};
 	let text = "";
 	try {
 		text = readFileSync(HISTORY_FILE, "utf8");
 	} catch {
-		return out;
+		return { history, used: {} };
 	}
 	for (const line of text.split("\n")) {
 		if (!line) continue;
@@ -158,20 +220,28 @@ function readHistory() {
 			const s = JSON.parse(line);
 			if (s.t < cutoff) continue;
 			const k = `${s.acct}|${s.id}`;
-			(out[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
+			(history[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
+			(raw[k] ??= []).push([s.t, s.rem, s.tot]);
 		} catch {}
 	}
-	return out;
+	return { history, used: lastUsed(raw) };
 }
 
 /* ---------------- sign-in of a new account ---------------- */
-let login = null; // { proc, folder, url, state, message, output }
+let login = null; // { proc, folder, url, state, message, cli }
+// The sign-in CLI needs ~2.5 s to print its link (1.1 s of that is loading its
+// 15 MB bundle). The Add account tab starts one ahead of time ("standby"), so
+// Start sign-in can open the page at once. A standby that isn't used within
+// WARM_MAX_MS is stopped and its empty folder removed.
+let standby = null;
+const WARM_MAX_MS = 5 * 60_000;
 
-function startLogin() {
-	if (login?.state === "waiting") return login;
+/** Start `zcode login zai` in a fresh acct-* folder; cli.url fills in once the CLI prints it. */
+function spawnLoginCli() {
 	const table = builtinTable();
 	const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-	const folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}`);
+	let folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}`);
+	for (let n = 2; existsSync(folder); n++) folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}-${n}`);
 	mkdirSync(folder, { recursive: true });
 	const env = { ...process.env, ZCODE_DATA_BASE_DIR: folder, BROWSER: "none" };
 	delete env.ZCODE_HOME;
@@ -182,34 +252,81 @@ function startLogin() {
 	// --no-browser: the CLI's own browser launch goes through the Windows shell,
 	// which cuts the authorize URL at its first "&" (the user saw a "Field
 	// required: response_type, redirect_uri, state" page). The app opens the full
-	// URL itself instead (openPrivateWindow, argument array, no shell).
+	// URL itself instead (argument array, no shell).
 	const proc = spawn(process.execPath, ["--import", "file:///" + KEYRING_HOOK.replace(/\\/g, "/"), ZCODE_BIN, "login", "zai", "--no-browser"], {
 		env,
 		windowsHide: true,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const session = { proc, folder, url: null, state: "waiting", message: "Starting sign-in…", output: "" };
-	login = session;
+	const cli = { proc, folder, url: null, output: "", startedAt: Date.now(), onUrl: null, adopted: false };
+	// Without a listener a failed spawn (blocked exe) is an uncaught error that takes the server down; "exit" still follows.
+	proc.on("error", (e) => (cli.output += `\nError: ${e.message}`));
 	const onData = (chunk) => {
-		session.output += chunk.toString();
-		const flat = session.output.replace(/\r?\n(?=[^\s])/g, (m, off) => (/https?:\/\/\S*$/.test(session.output.slice(0, off)) ? "" : m));
+		cli.output += chunk.toString();
+		const flat = cli.output.replace(/\r?\n(?=[^\s])/g, (m, off) => (/https?:\/\/\S*$/.test(cli.output.slice(0, off)) ? "" : m));
 		const m = flat.match(/https:\/\/chat\.z\.ai\/api\/oauth\/authorize\?\S+/);
-		if (m && !session.url) {
-			session.url = m[0];
-			session.message = "Open the link in a private/incognito window and sign in with the account you want to add.";
+		if (m && !cli.url) {
+			cli.url = m[0];
+			cli.onUrl?.();
 		}
 	};
 	proc.stdout.on("data", onData);
 	proc.stderr.on("data", onData);
+	proc.on("exit", () => {
+		if (cli.adopted) return;
+		if (standby === cli) standby = null;
+		cleanupFolder(folder);
+	});
+	return cli;
+}
+
+function dropStandby() {
+	const s = standby;
+	standby = null;
+	if (!s) return;
+	try {
+		s.proc.kill();
+	} catch {}
+}
+
+/** Called when the Add account tab opens: have a sign-in link ready before the click. */
+function warmLogin() {
+	if (login?.state === "waiting") return;
+	if (standby && Date.now() - standby.startedAt < WARM_MAX_MS && standby.proc.exitCode === null) return;
+	dropStandby();
+	standby = spawnLoginCli();
+}
+
+function startLogin() {
+	if (login?.state === "waiting") return login;
+	let cli = standby && Date.now() - standby.startedAt < WARM_MAX_MS && standby.proc.exitCode === null ? standby : null;
+	if (!cli) dropStandby();
+	standby = null;
+	cli ??= spawnLoginCli();
+	cli.adopted = true;
+	const { proc, folder } = cli;
+	const session = { proc, folder, cli, url: null, state: "waiting", message: "Starting sign-in…" };
+	login = session;
+	const onUrl = () => {
+		session.url = cli.url;
+		// Open it once; the buttons and Copy link stay as the fallback.
+		try {
+			openInBrowser("default");
+		} catch {
+			session.message = "Couldn't open a browser. Copy the link and sign in with the account you want to add.";
+		}
+	};
+	if (cli.url) onUrl();
+	else cli.onUrl = onUrl;
 	proc.on("exit", async (code) => {
 		if (session.state !== "waiting") return;
 		if (code !== 0) {
 			session.state = "failed";
-			session.message = (session.output.match(/Error:.*$/m)?.[0] ?? "Sign-in did not complete.").slice(0, 300);
+			session.message = (cli.output.match(/Error:.*$/m)?.[0] ?? "Sign-in did not complete.").slice(0, 300);
 			cleanupFolder(folder);
 			return;
 		}
-		session.message = "Signed in — preparing the account…";
+		session.message = "Signed in. Setting up the account…";
 		execFile(process.execPath, [SETUP, folder], { windowsHide: true }, async () => {
 			const tree = path.join(folder, ".zcode");
 			const res = await probe({ isMain: false, tree });
@@ -224,14 +341,16 @@ function startLogin() {
 				const who = `${res.user?.name || "account"}${res.user?.email ? ` (${res.user.email})` : ""}`;
 				logAction(`sign-in     ${path.basename(folder)} (${who})`);
 				cache = null;
-				// Automatic connect: an account with a plan goes straight into T3 Code.
-				if (res.ok && res.balances?.length) {
+				// Automatic connect (a setting, on by default): an account with a plan goes straight into T3 Code.
+				if (res.ok && res.balances?.length && !settings.autoConnect) {
+					session.message = `Added ${who}. Press Connect to T3 Code to add it there.`;
+				} else if (res.ok && res.balances?.length) {
 					try {
 						const added = { key: path.basename(folder), user: res.user };
 						await connect(added.key);
 						session.message = `Added ${who} and connected it to T3 Code as "${providerName(added)}".`;
 					} catch (e) {
-						session.message = `Added ${who}. Connecting to T3 Code failed (${e.message}) — use Connect.`;
+						session.message = `Added ${who}, but it couldn't be connected to T3 Code (${String(e.message).replace(/\s*Try again\.?$/, "").replace(/\.$/, "")}). Press Connect to T3 Code to try again.`;
 					}
 				} else {
 					session.message = `Added ${who}. It has no ZCode plan yet, so it wasn't connected to T3 Code.`;
@@ -252,11 +371,8 @@ function cleanupFolder(folder) {
 	} catch {}
 }
 
-/** Delete an account folder plus its key in Windows Credential Manager. Never follows the shared-folder links. */
-function removeAccountFiles(folder) {
-	const resolved = path.resolve(folder);
-	if (path.dirname(resolved) !== path.resolve(ACCOUNTS_ROOT)) throw new Error("refusing to remove a folder outside .zcode-accounts");
-	const credentials = path.join(resolved, ".zcode", "v2", "credentials.json");
+/** Delete the Windows Credential Manager key of one sign-in (keyed by sha256 of its credentials.json path). */
+function deleteCredentialKey(credentials) {
 	try {
 		// The sign-in is encrypted with a key stored under sha256(<credentials path>).
 		const req = createRequire(path.join(path.dirname(BRIDGE), "..", "package.json"));
@@ -265,6 +381,13 @@ function removeAccountFiles(folder) {
 	} catch {
 		/* no key stored (sign-in never finished) */
 	}
+}
+
+/** Delete an account folder plus its key in Windows Credential Manager. Never follows the shared-folder links. */
+function removeAccountFiles(folder) {
+	const resolved = path.resolve(folder);
+	if (path.dirname(resolved) !== path.resolve(ACCOUNTS_ROOT)) throw new Error("refusing to remove a folder outside .zcode-accounts");
+	deleteCredentialKey(path.join(resolved, ".zcode", "v2", "credentials.json"));
 	removeTreeNoFollow(resolved);
 }
 
@@ -300,29 +423,91 @@ async function disconnect(key) {
 
 async function removeAccount(key) {
 	const a = await findAccount(key);
-	if (a.isMain) throw new Error("The main account belongs to the ZCode app and can't be removed here");
-	disconnectAccount(a, { force: true });
-	removeAccountFiles(path.dirname(a.tree));
-	logAction(`remove      ${a.key} (${a.user?.name ?? "?"} ${a.user?.email ?? ""}) folder ${path.dirname(a.tree)}`);
+	disconnectAccount(a);
+	if (a.isMain) {
+		// Signing out leaves ~/.zcode itself alone: the ZCode app's own config
+		// (skills, provider runtime, settings) lives there. Without credentials
+		// discovery stops listing the tree.
+		const credentials = path.join(MAIN_TREE, "v2", "credentials.json");
+		deleteCredentialKey(credentials);
+		try {
+			unlinkSync(credentials);
+		} catch {}
+	} else {
+		removeAccountFiles(path.dirname(a.tree));
+	}
+	logAction(`remove      ${a.key} (${a.user?.name ?? "?"} ${a.user?.email ?? ""}) ${a.isMain ? "signed out, ~/.zcode kept" : `folder ${path.dirname(a.tree)}`}`);
 	cache = null;
 }
 
-/** Open the sign-in link in a private browser window (Chrome incognito, else Edge InPrivate). */
-function openPrivateWindow() {
+/* Default browser, read once from the https handler Windows has on file. */
+const BROWSERS = {
+	"chrome.exe": { name: "Chrome", flag: "--incognito", privateName: "Chrome incognito" },
+	"msedge.exe": { name: "Edge", flag: "--inprivate", privateName: "Edge InPrivate" },
+	"firefox.exe": { name: "Firefox", flag: "-private-window", privateName: "a Firefox private window" },
+	"brave.exe": { name: "Brave", flag: "--incognito", privateName: "a Brave private window" },
+	"vivaldi.exe": { name: "Vivaldi", flag: "--incognito", privateName: "a Vivaldi private window" },
+	"opera.exe": { name: "Opera", flag: "--private", privateName: "an Opera private window" },
+};
+// Where browsers install, in the order used when the default isn't a browser itself (a picker app like BrowserPicker).
+const INSTALLED = [
+	"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+	"C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+	path.join(process.env.LOCALAPPDATA ?? "", "Google", "Chrome", "Application", "chrome.exe"),
+	"C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+	"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+	"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+	"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+];
+let browserInfo = null; // { name, privateName, exe, flag }
+// Started at load; the login routes await it so the button labels never depend on timing.
+const browserReady = DEMO ? Promise.resolve() : detectBrowser().then((b) => (browserInfo = b), () => {});
+
+function regValue(key, name) {
+	return new Promise((resolve) => {
+		const args = name ? ["query", key, "/v", name] : ["query", key, "/ve"];
+		execFile("reg.exe", args, { windowsHide: true, timeout: 5000 }, (err, out) => {
+			const m = !err && String(out).match(/REG_(?:EXPAND_)?SZ\s+(.*)/);
+			resolve(m ? m[1].trim() : null);
+		});
+	});
+}
+
+async function detectBrowser() {
+	const progId = await regValue("HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "ProgId");
+	const command = progId ? await regValue(`HKCR\\${progId}\\shell\\open\\command`) : null;
+	const exe = command?.match(/^"([^"]+)"|^(\S+)/)?.slice(1).find(Boolean) ?? null;
+	const known = exe && BROWSERS[path.basename(exe).toLowerCase()];
+	if (known && existsSync(exe)) return { ...known, exe };
+	const installed = INSTALLED.find(existsSync);
+	if (installed) return { ...BROWSERS[path.basename(installed).toLowerCase()], exe: installed };
+	return { name: "your browser", privateName: null, exe: null, flag: null };
+}
+
+const browserLabels = () => (browserInfo ? { name: browserInfo.name, privateName: browserInfo.privateName } : null);
+
+/** Open the sign-in link in the default browser, normal or private. Argument arrays, no shell (see spawnLoginCli). */
+function openInBrowser(mode) {
 	if (login?.state !== "waiting" || !login.url) throw new Error("No sign-in link yet");
-	const local = process.env.LOCALAPPDATA ?? "";
-	const browsers = [
-		["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "--incognito"],
-		["C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", "--incognito"],
-		[path.join(local, "Google", "Chrome", "Application", "chrome.exe"), "--incognito"],
-		["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "--inprivate"],
-		["C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "--inprivate"],
-	];
-	const found = browsers.find(([exe]) => existsSync(exe));
-	if (!found) throw new Error("Chrome or Edge not found — copy the link instead");
-	// Argument array, no shell: the URL reaches the browser intact.
-	spawn(found[0], [found[1], login.url], { detached: true, stdio: "ignore" }).unref();
-	return path.basename(found[0], ".exe");
+	const b = browserInfo ?? { name: "your browser" };
+	const session = login;
+	const launch = (exe, args) => {
+		const child = spawn(exe, args, { detached: true, stdio: "ignore" });
+		// A browser that fails to start must not take the server down; the link stays there to copy.
+		child.on("error", () => (session.message = "Couldn't open the browser. Copy the link and sign in with the account you want to add."));
+		child.unref();
+	};
+	if (mode === "private") {
+		if (!b.exe || !b.privateName) throw new Error("No private window available. Copy the link instead.");
+		launch(b.exe, [b.flag, login.url]);
+		login.message = `Opened in ${b.privateName}. Sign in there with the account you want to add.`;
+	} else {
+		// The named browser directly; rundll32 (the Windows default handler) only when none was found.
+		if (b.exe) launch(b.exe, [login.url]);
+		else launch("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url]);
+		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use ${b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "a private window"} instead.`;
+	}
+	return mode;
 }
 
 function cancelLogin() {
@@ -357,6 +542,7 @@ function demoBurn() {
 	}
 }
 const DEMO_LOGIN_URL = "https://chat.z.ai/api/oauth/authorize?client_id=demo&redirect_uri=https://zcode.z.ai/api/v1/oauth/cli/callback/zai&state=demo&response_type=code";
+const DEMO_BROWSER = { name: "Chrome", privateName: "Chrome incognito" };
 function demoApi(req, res, url) {
 	demo ??= { ...demoState(), login: { state: "idle" }, labels: {} }; // nicknames stay in memory here
 	const key = url.searchParams.get("key") ?? "";
@@ -365,7 +551,7 @@ function demoApi(req, res, url) {
 	const post = req.method === "POST";
 	if (p === "/api/accounts") {
 		if (url.searchParams.get("refresh") === "1") demoBurn(); // a manual refresh uses some quota, so figures change
-		return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
+		return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), nextAt: Date.now() + settings.refreshSec * 1000, demo: true });
 	}
 	if (p === "/api/connect" && post && acct) {
 		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: providerName(acct), enabled: true, ours: true };
@@ -386,12 +572,12 @@ function demoApi(req, res, url) {
 		return json(res, 200, { ok: true, key, name });
 	}
 	if (p === "/api/remove" && post && acct) {
-		if (acct.isMain) return json(res, 500, { error: "The main account belongs to the ZCode app and can't be removed here" });
 		demo.accounts = demo.accounts.filter((a) => a !== acct);
 		return json(res, 200, { ok: true });
 	}
+	if (p === "/api/login/warm" && post) return json(res, 200, { ok: true, browser: DEMO_BROWSER });
 	if (p === "/api/login/start" && post) {
-		demo.login = { state: "waiting", message: "Open the link in a private/incognito window and sign in with the account you want to add.", url: DEMO_LOGIN_URL };
+		demo.login = { state: "waiting", message: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use Open in Chrome incognito instead.", url: DEMO_LOGIN_URL, browser: DEMO_BROWSER };
 		// Simulate the user finishing sign-in after 6 s.
 		setTimeout(() => {
 			if (demo.login.state !== "waiting") return;
@@ -403,7 +589,15 @@ function demoApi(req, res, url) {
 		return json(res, 200, demo.login);
 	}
 	if (p === "/api/login/status") return json(res, 200, demo.login);
-	if (p === "/api/login/open" && post) return json(res, 200, { browser: "chrome (demo — nothing opened)" });
+	if (p === "/api/login/open" && post) {
+		// Nothing really opens in demo mode; the message is what a real open would say.
+		if (demo.login.state === "waiting") {
+			demo.login.message = url.searchParams.get("mode") === "private"
+				? "Opened in Chrome incognito. Sign in there with the account you want to add."
+				: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use Open in Chrome incognito instead.";
+		}
+		return json(res, 200, demo.login);
+	}
 	if (p === "/api/login/cancel" && post) {
 		demo.login = { state: "cancelled", message: "Sign-in cancelled." };
 		return json(res, 200, demo.login);
@@ -447,17 +641,29 @@ const server = http.createServer(async (req, res) => {
 	if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
 	if (req.headers["x-app-token"] !== TOKEN) return json(res, 403, { error: "bad token" });
 	lastPing = Date.now();
+	if (url.pathname === "/api/settings") {
+		// GET returns the settings; POST ?key=value&… changes the given ones (demo mode keeps them in memory).
+		if (req.method !== "POST") return json(res, 200, settings);
+		try {
+			return json(res, 200, await changeSettings(Object.fromEntries(url.searchParams)));
+		} catch (e) {
+			return json(res, 500, { error: String(e?.message ?? e), settings });
+		}
+	}
 	if (DEMO) return demoApi(req, res, url);
 	try {
 		if (url.pathname === "/api/accounts") {
 			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
 			const t3 = t3Status(accounts);
 			const labels = readLabels();
+			const { history, used } = readHistory();
 			return json(res, 200, {
-				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null })),
-				history: readHistory(),
+				// A duplicate folder reads the same balances as its original, so its use belongs to the original only.
+				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: a.duplicateOf ? null : (used[a.key] ?? null) })),
+				history,
 				connect: connectInfo(),
 				at: cache?.at ?? Date.now(),
+				nextAt: nextAt(), // the page asks again just after this
 			});
 		}
 		const key = url.searchParams.get("key") ?? "";
@@ -480,15 +686,21 @@ const server = http.createServer(async (req, res) => {
 			await removeAccount(key);
 			return json(res, 200, { ok: true });
 		}
+		if (url.pathname.startsWith("/api/login/")) await browserReady;
+		if (url.pathname === "/api/login/warm" && req.method === "POST") {
+			warmLogin();
+			return json(res, 200, { ok: true, browser: browserLabels() });
+		}
 		if (url.pathname === "/api/login/start" && req.method === "POST") {
 			const s = startLogin();
-			return json(res, 200, { state: s.state, message: s.message, url: s.url });
+			return json(res, 200, { state: s.state, message: s.message, url: s.url, browser: browserLabels() });
 		}
 		if (url.pathname === "/api/login/status") {
-			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url } : { state: "idle" });
+			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url, browser: browserLabels() } : { state: "idle", browser: browserLabels() });
 		}
 		if (url.pathname === "/api/login/open" && req.method === "POST") {
-			return json(res, 200, { browser: openPrivateWindow() });
+			openInBrowser(url.searchParams.get("mode") === "private" ? "private" : "default");
+			return json(res, 200, { state: login.state, message: login.message, url: login.url, browser: browserLabels() });
 		}
 		if (url.pathname === "/api/login/cancel" && req.method === "POST") {
 			cancelLogin();
@@ -515,7 +727,94 @@ function sweepAbandonedSignIns() {
 	}
 }
 
+/* ---------------- tray icon (settings.closeToTray, or --tray) ---------------- */
+let tray = null;
+// --tray (Start with Windows) shows the icon until a window first opens; after
+// that "When I close the window" decides, like any other start. --no-open
+// (tests, scripts) and demo mode never show one unless --tray asks.
+let windowOpened = false;
+const trayWanted = () => (TRAY_START && !windowOpened) || (settings.closeToTray && (TRAY_START || (!NO_OPEN && !DEMO)));
+/** Start or stop the tray helper (tray.ps1) to match the settings. It reports "open" / "quit" on stdout. */
+function syncTray() {
+	if (trayWanted() && !tray) {
+		// stdin is a pipe the icon watches: closing it (stopTray, or this process dying) makes the icon hide itself and exit.
+		const child = spawn("powershell.exe", ["-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "tray.ps1"), "-ParentPid", String(process.pid), "-Icon", path.join(STATIC_DIR, "icon.ico")], {
+			windowsHide: true,
+			stdio: ["pipe", "pipe", "ignore"],
+		});
+		tray = child;
+		child.on("error", () => { if (tray === child) tray = null; });
+		child.stdin.on("error", () => {});
+		child.on("exit", () => { if (tray === child) tray = null; });
+		let buf = "";
+		child.stdout.on("data", (d) => {
+			buf += d;
+			for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) {
+				const word = buf.slice(0, i).trim();
+				if (word === "open") openWindow();
+				if (word === "quit") {
+					cancelLogin(); // don't leave a sign-in tool running
+					process.exit(0);
+				}
+			}
+		});
+	} else if (!trayWanted() && tray) {
+		stopTray();
+	}
+}
+/** Close the icon's stdin; it hides itself (no ghost icon, unlike killing it) and exits. */
+function stopTray() {
+	const t = tray;
+	tray = null;
+	try { t?.stdin.end(); } catch {}
+}
+
+/* ---------------- start with Windows (HKCU Run key) ---------------- */
+// ZCA_RUN_KEY points the tests at a scratch key; never set it in normal use.
+const RUN_KEY = process.env.ZCA_RUN_KEY || "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_NAME = "ZCode Accounts";
+/** Write (on) or remove (off) the Run value. It points at this copy of the app, so it is rewritten at every start while on. */
+function setStartWithWindows(on) {
+	return new Promise((resolve, reject) => {
+		const command = `"${path.join(process.env.WINDIR ?? "C:\\Windows", "System32", "wscript.exe")}" "${path.join(HERE, "ZCode Accounts.vbs")}" --tray`;
+		const args = on ? ["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", command, "/f"] : ["delete", RUN_KEY, "/v", RUN_NAME, "/f"];
+		execFile("reg.exe", args, { windowsHide: true, timeout: 5000 }, (err, _out, errText) => {
+			// Deleting a value that isn't there is fine.
+			if (err && on) return reject(new Error("Couldn't turn on Start with Windows: " + String(errText || err.message).trim()));
+			resolve();
+		});
+	});
+}
+
+// One change at a time: two quick clicks must not run reg add and reg delete side by side.
+let settingsQueue = Promise.resolve();
+function changeSettings(change) {
+	const run = settingsQueue.then(() => applySettings(change));
+	settingsQueue = run.catch(() => {});
+	return run;
+}
+async function applySettings(change) {
+	const prev = settings;
+	const next = { ...settings, ...cleanSettings(change) };
+	if (DEMO) return (settings = next);
+	// Windows first: if the Run value can't be written, nothing is saved and the checkbox stays as it was.
+	if (next.startWithWindows !== prev.startWithWindows) await setStartWithWindows(next.startWithWindows);
+	settings = writeSettings(change);
+	if (settings.refreshSec !== prev.refreshSec) scheduleRefresh();
+	if (settings.closeToTray !== prev.closeToTray) syncTray();
+	logAction(`settings    ${JSON.stringify(cleanSettings(change))}`);
+	return settings;
+}
+
+let lastOpenAt = 0;
 function openWindow() {
+	// A double click on the tray icon sends "open" twice: one window is enough.
+	if (Date.now() - lastOpenAt < 2000) return;
+	lastOpenAt = Date.now();
+	if (!windowOpened) {
+		windowOpened = true;
+		syncTray(); // a --tray start hands the icon over to "When I close the window"
+	}
 	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
 	const target = `http://127.0.0.1:${PORT}/`;
 	if (edge) {
@@ -526,10 +825,20 @@ function openWindow() {
 	}
 }
 
+// A standby sign-in must not outlive the app. Its exit handler can't run once
+// the app is exiting, so the empty folder goes here (best effort; a folder the
+// CLI still holds is swept on the next start).
+process.on("exit", () => {
+	const s = standby;
+	dropStandby();
+	if (s) cleanupFolder(s.folder);
+	stopTray(); // the pipe also closes by itself when this process ends, so the icon goes either way
+});
+
 server.on("error", (e) => {
 	if (e.code === "EADDRINUSE") {
-		// Already running: just bring up another window on it.
-		if (!process.argv.includes("--no-open")) openWindow();
+		// Already running (maybe in the tray): just bring up another window on it.
+		if (!NO_OPEN) openWindow();
 		setTimeout(() => process.exit(0), 500);
 	} else {
 		console.error(e);
@@ -537,10 +846,18 @@ server.on("error", (e) => {
 	}
 });
 server.listen(PORT, "127.0.0.1", () => {
-	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
-	if (!DEMO) sweepAbandonedSignIns();
-	if (!process.argv.includes("--no-open")) openWindow();
+	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE, made-up accounts)" : ""}`);
+	if (!DEMO) {
+		sweepAbandonedSignIns();
+		trimHistory();
+		readAccounts(true).catch(() => {}); // first reading; it schedules the next one
+		if (settings.startWithWindows) setStartWithWindows(true).catch(() => {}); // keep the Run value pointing at this copy
+	}
+	if (!NO_OPEN) openWindow();
+	syncTray();
 	setInterval(() => {
-		if (Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);
+		if (standby && Date.now() - standby.startedAt > WARM_MAX_MS) dropStandby();
+		// In the tray the app stays up after the window closes; otherwise it exits once nothing has called for a while.
+		if (!tray && Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);
 	}, 15_000).unref();
 });
