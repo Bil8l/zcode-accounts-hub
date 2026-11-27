@@ -1,5 +1,5 @@
 /**
- * safe-remove.mjs — deletes a folder tree WITHOUT ever following links.
+ * safe-remove.mjs: deletes a folder tree WITHOUT ever following links.
  *
  * Account folders contain directory junctions to the main ~/.zcode (agents,
  * skills, mcp, cli/agents, cli/plugins). A naive recursive delete that walks

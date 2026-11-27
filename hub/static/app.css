@@ -1,5 +1,5 @@
 /**
- * app.css — visual system and layout of the ZCode Accounts window.
+ * app.css: visual system and layout of the ZCode Accounts window.
  *
  * 1 tokens · 2 base · 3 controls · 4 top bar · 5 summary strip · 5b sort toolbar ·
  * 6 account rows · 7 row details · 8 connect tab · 9 add-account tab · 10 settings
@@ -219,7 +219,7 @@ code { font-family: var(--font-mono); }
 .avatar-lg { width: 32px; height: 32px; margin-top: 0; font-size: var(--fs-md); }
 
 /* Quota bar. The fill is driven by zcaMotion.setBar: transform: scaleX()
-   from the old to the new fraction (#3) — one mechanism, no --x custom
+   goes from the old to the new fraction (#3). One mechanism, no --x custom
    property. It starts empty and the first animate pass fills it. */
 .bar { position: relative; height: 6px; border-radius: var(--r-full); background: var(--track); overflow: hidden; }
 .bar > i { position: absolute; inset: 0; border-radius: inherit; background: var(--c); transform: scaleX(0); transform-origin: left center; }
@@ -375,7 +375,7 @@ code { font-family: var(--font-mono); }
 .bal-pct small { margin-left: 2px; color: var(--fg-2); font-weight: 400; }
 .bal > .bar { margin-top: 6px; }
 .bal-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--s3); margin-top: var(--s1); color: var(--fg-2); font-size: var(--fs-xs); }
-/* Burn-rate forecast under a balance: muted; the "runs out before the refill" case warns. */
+/* Burn-rate forecast under a balance: muted; a grant behind pace warns. */
 .bal-forecast { margin-top: 2px; color: var(--fg-2); font-size: var(--fs-xs); }
 .bal-forecast.is-low { color: var(--warn-ink); }
 .note { color: var(--fg-2); font-size: var(--fs-sm); }
