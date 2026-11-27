@@ -7,6 +7,7 @@
 <link rel="icon" href="/static/icon.svg">
 <script>window.ZCA_TOKEN = "__TOKEN__";</script>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/motion.css">
 </head>
 <body>
 <header class="topbar">
@@ -25,6 +26,7 @@
 	</nav>
 </header>
 
+<div id="panels">
 <main id="tab-accounts" class="panel" role="tabpanel" aria-labelledby="tab-btn-accounts">
 	<section class="summary" id="summary" aria-label="All accounts"></section>
 	<div class="toolbar" id="acct-toolbar">
@@ -67,11 +69,13 @@
 </main>
 
 <main id="tab-connect" class="panel" role="tabpanel" aria-labelledby="tab-btn-connect" hidden>
-	<p class="hint">New accounts with a plan are <b>connected automatically</b> when you add them. Otherwise press <b>Connect to T3 Code</b>: the account appears in T3 Code's model menu within seconds as "ZCode · name". To move a chat to another account, pick that account's provider in the chat's model menu — T3 Code carries the conversation over.</p>
-	<div class="acct-list" id="connect-list"></div>
+<p class="hint">New accounts with a plan are <b>connected automatically</b> when you add them. Otherwise press <b>Connect to T3 Code</b>: the account appears in T3 Code's model menu within seconds as "ZCode · name". To move a chat to another account, pick that account's provider in the chat's model menu — T3 Code carries the conversation over.</p>
+<div class="acct-list" id="connect-list"></div>
 </main>
+</div>
 
 <script src="/static/forecast.js"></script>
+<script src="/static/motion.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
