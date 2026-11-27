@@ -48,18 +48,20 @@ async function startServer() {
 
 // Expanded rows need a taller window than the real 820 px one to fit in one PNG.
 const expandHeight = Math.max(height * 4, 3400);
+// `&static` is the motion toolkit's static-capture guard: every helper renders
+// its final state instantly, so no shot can catch an element mid-animation.
 const shots = [
-	{ name: "accounts", hash: "#accounts", height },
-	{ name: "add", hash: "#add", height },
-	{ name: "connect", hash: "#connect", height },
+	{ name: "accounts", hash: "#accounts&static", height },
+	{ name: "add", hash: "#add&static", height },
+	{ name: "connect", hash: "#connect&static", height },
 ];
 if (args.includes("--expand")) {
-	shots.push({ name: "accounts-expanded", hash: "#accounts&expand=all", height: expandHeight });
+	shots.push({ name: "accounts-expanded", hash: "#accounts&expand=all&static", height: expandHeight });
 	// One account in detail: its forecast line under each balance and the 7-day chart range.
-	shots.push({ name: "account-detail", hash: "#accounts&expand=acct-demo-low&range=week", height: Math.max(height * 2, 1100) });
+	shots.push({ name: "account-detail", hash: "#accounts&expand=acct-demo-low&range=week&static", height: Math.max(height * 2, 1100) });
 }
-if (args.includes("--login")) shots.push({ name: "add-signin", hash: "#add&login=1", height });
-if (args.includes("--empty")) shots.push({ name: "accounts-empty", hash: "#accounts", height, empty: true });
+if (args.includes("--login")) shots.push({ name: "add-signin", hash: "#add&login=1&static", height });
+if (args.includes("--empty")) shots.push({ name: "accounts-empty", hash: "#accounts&static", height, empty: true });
 
 /** Remove every demo account through the API, so the next load renders the empty state. */
 async function clearDemoAccounts() {

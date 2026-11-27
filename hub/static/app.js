@@ -13,7 +13,12 @@
  * elements that a clock tick updates without re-rendering. A 1 s tick also
  * runs the refresh countdown and triggers the automatic refresh itself, so
  * the two can never disagree. The API token is injected by the server into
- * window.ZCA_TOKEN; forecast math comes from forecast.js (zcaForecast).
+ * window.ZCA_TOKEN; forecast math comes from forecast.js (zcaForecast) and
+ * every transition from the motion toolkit (motion.js, window.zcaMotion):
+ * sliding tab indicator, cross-fading panels, bars and figures that animate
+ * from their previous value across a re-render (keyed by data-slot into the
+ * lastVals map), grid-rows row expansion, first-load stagger, dissolving
+ * removed rows, spinner→check connect buttons and toasts instead of alert().
  *
  * Screenshot hooks, read once from the URL hash and never stored:
  *   #accounts&expand=all        start with every row expanded
@@ -21,6 +26,7 @@
  *   #accounts&range=week|day    chart range without touching localStorage
  *   #accounts&sort=recent       sort without touching localStorage (any SORTS key)
  *   #add&login=1                start a sign-in on load (demo mode only)
+ *   …&static                    motion static-capture guard (final states only)
  */
 (() => {
 "use strict";
@@ -83,7 +89,9 @@ function usedHtml(a) {
 const frac = (b) => (b.total > 0 ? Math.max(0, Math.min(1, b.remaining / b.total)) : b.remaining > 0 ? 1 : 0);
 /** ok / warn / bad: the only colors that carry a meaning. */
 const level = (f) => (f > 0.5 ? "ok" : f > 0.2 ? "warn" : "bad");
-const barHtml = (f) => `<span class="bar" aria-hidden="true"><i style="--x:${(f <= 0 ? 0 : Math.max(f, 0.012)).toFixed(4)};--c:var(--${level(f)})"></i></span>`;
+/** A quota bar. The fill animates via zcaMotion.setBar (scaleX); `slot` keys it
+ * for the value-animation pass so a re-rendered bar starts at its old fraction. */
+const barHtml = (f, slot) => `<span class="bar" aria-hidden="true"><i data-frac="${(f <= 0 ? 0 : Math.max(f, 0.012)).toFixed(4)}"${slot ? ` data-slot="${esc(slot)}"` : ""} style="--c:var(--${level(f)})"></i></span>`;
 
 /* ---------- accounts ---------- */
 const balancesOf = (a) => (a.balances ?? []).slice().sort((x, y) => (y.priority ?? 0) - (x.priority ?? 0));
@@ -146,11 +154,13 @@ function t3Text(a) {
 }
 /** Whether this account can be its own T3 Code provider (not a duplicate or one without a sign-in). */
 const canConnect = (a) => !!a.user?.id && !a.duplicateOf && a.error !== "signed_out" && a.error !== "not_signed_in";
-/** The one T3 Code action this account allows, if any. Every account gets the same buttons, whoever set up its provider. */
+/** The one T3 Code action this account allows, if any. Every account gets the
+ * same buttons, whoever set up its provider; the label sits in its own span so
+ * the busy text can change while the spinner→check icon stays. */
 function t3Button(a) {
 	if (!canConnect(a)) return "";
-	if (!a.t3?.connected) return `<button class="btn btn-primary" type="button" data-act="connect" data-key="${esc(a.key)}">Connect to T3 Code</button>`;
-	return `<button class="btn" type="button" data-act="disconnect" data-key="${esc(a.key)}">Disconnect</button>`;
+	if (!a.t3?.connected) return `<button class="btn btn-primary" type="button" data-act="connect" data-key="${esc(a.key)}"><span class="btn-label">Connect to T3 Code</span></button>`;
+	return `<button class="btn" type="button" data-act="disconnect" data-key="${esc(a.key)}"><span class="btn-label">Disconnect</span></button>`;
 }
 // Remove is on every account; the two-step confirm guards the click.
 const removeButton = (a) => `<button class="btn btn-danger" type="button" data-act="remove" data-key="${esc(a.key)}">Remove</button>`;
@@ -442,7 +452,7 @@ function summaryHtml() {
 	if (low) tally.push(`<b class="st-warn">${low} low</b>`);
 	if (!tally.length) tally.push(accounts.length ? `<b class="st-mute">none ready</b>` : "no accounts yet");
 	const tiles = models.length
-		? `<div class="tiles">${models.map((m) => `<div class="tile"><div class="tile-model">${esc(m.model)}</div><div class="tile-value">${fmtUnits(m.remaining)}<small>left</small></div></div>`).join("")}</div>`
+		? `<div class="tiles">${models.map((m) => `<div class="tile"><div class="tile-model">${esc(m.model)}</div><div class="tile-value"><span class="num" data-slot="tile:${esc(m.model)}">${fmtUnits(m.remaining)}</span><small>left</small></div></div>`).join("")}</div>`
 		: `<div class="summary-foot">No plan quota yet.</div>`;
 	const refill = nextRefill ? `<div class="summary-foot">Refill in <span data-in="${nextRefill}">${fmtIn(nextRefill)}</span> · ${fmtClock(nextRefill + 1)}</div>` : "";
 	return `<div class="summary-head"><span class="overline">All accounts</span><span class="summary-meta">${tally.join(" · ")}</span></div>${tiles}${refill}`;
@@ -451,7 +461,11 @@ function summaryHtml() {
 function barsHtml(a) {
 	const problem = accountProblem(a);
 	if (problem) return `<span class="bars"><span class="row-note">${esc(problem[0])}</span></span>`;
-	const bars = mergedBalances(a).map((m) => `<span class="mini"><span class="mini-model">${esc(m.model)}</span>${barHtml(frac(m))}<span class="mini-val">${pct(frac(m))} left</span></span>`).join("");
+	const bars = mergedBalances(a).map((m) => {
+		const f = frac(m);
+		const slot = `mini:${esc(m.model)}`;
+		return `<span class="mini"><span class="mini-model">${esc(m.model)}</span>${barHtml(f, slot)}<span class="mini-val"><span class="num" data-slot="${slot}">${pct(f)}</span> left</span></span>`;
+	}).join("");
 	return `<span class="bars">${bars}</span>`;
 }
 
@@ -471,7 +485,7 @@ ${barsHtml(a)}
 </span>
 <span class="chev" aria-hidden="true">${ICON_CHEV}</span>
 </button>
-<div class="body" id="${bodyId}"${open ? "" : " hidden"}>${open ? detailsHtml(a) : ""}</div>
+<div class="body zca-expand${open ? " zca-open" : ""}" id="${bodyId}"><div class="body-in"><div class="body-pad">${open ? detailsHtml(a) : ""}</div></div></div>
 </section>`;
 }
 
@@ -480,6 +494,7 @@ function balancesSection(a) {
 	const ofModel = new Map();
 	for (const b of list) ofModel.set(b.model, (ofModel.get(b.model) ?? 0) + 1);
 	const seen = new Set();
+	const nthOf = new Map(); // occurrence index per model, so same-model balances get distinct value slots
 	const rows = list.map((b) => {
 		const f = frac(b);
 		const recurring = b.period !== "one_time" && b.periodEnd;
@@ -488,10 +503,13 @@ function balancesSection(a) {
 		const period = b.period === "one_time" ? "one-time" : b.period || "one-time";
 		const fc = forecastOf(a, b);
 		const forecastHtml = fc ? `<div class="bal-forecast${fc.beforeReset ? " is-low" : ""}">${esc(fc.label)}</div>` : "";
+		const nth = nthOf.get(b.model) ?? 0;
+		nthOf.set(b.model, nth + 1);
+		const slot = `bal:${esc(b.model)}#${nth}`;
 		return `<div class="bal">
-<div class="bal-head"><span class="bal-model">${esc(b.model)}</span><span class="tag">${esc(planLabel(b.planName))}</span><span class="tag">${esc(period)}</span>${first ? `<span class="tag">used first</span>` : ""}<span class="bal-pct">${pct1(f)}<small>left</small></span></div>
-${barHtml(f)}
-<div class="bal-meta"><span title="${fmtInt(b.remaining)} of ${fmtInt(b.total)} tokens">${fmtUnits(b.remaining)} of ${fmtUnits(b.total)} tokens left</span><span>${when}</span></div>
+<div class="bal-head"><span class="bal-model">${esc(b.model)}</span><span class="tag">${esc(planLabel(b.planName))}</span><span class="tag">${esc(period)}</span>${first ? `<span class="tag">used first</span>` : ""}<span class="bal-pct"><span class="num" data-slot="${slot}">${pct1(f)}</span><small>left</small></span></div>
+${barHtml(f, slot)}
+<div class="bal-meta"><span title="${fmtInt(b.remaining)} of ${fmtInt(b.total)} tokens"><span class="num" data-slot="${slot}:rem">${fmtUnits(b.remaining)}</span> of <span class="num" data-slot="${slot}:tot">${fmtUnits(b.total)}</span> tokens left</span><span>${when}</span></div>
 ${forecastHtml}
 </div>`;
 	}).join("");
@@ -538,6 +556,8 @@ function actionsHtml(a) {
 	return `<div class="actions sec">${remove}<span class="spacer"></span>${primary}</div>`;
 }
 
+/** Open/close one account row: content is filled before the grid-rows
+ * expansion and cleared only after the collapse has finished. */
 function setExpanded(key, open) {
 	const a = state.data?.accounts.find((x) => x.key === key);
 	if (!a) return;
@@ -549,9 +569,17 @@ function setExpanded(key, open) {
 	const body = sec.querySelector(".body");
 	sec.classList.toggle("is-open", open);
 	sec.querySelector(".row").setAttribute("aria-expanded", String(open));
-	body.hidden = !open;
-	body.innerHTML = open ? detailsHtml(a) : "";
-	if (open) fitCharts();
+	const pad = body.querySelector(".body-pad");
+	if (open) {
+		pad.innerHTML = detailsHtml(a);
+		afterMount(body);
+		zcaMotion.expand(body, true);
+		fitCharts();
+	} else {
+		zcaMotion.expand(body, false).then(() => {
+			if (!state.expanded.has(key)) pad.innerHTML = "";
+		});
+	}
 }
 
 /** Re-render one row in place (its HTML changed without a data reload: rename editor, etc.). */
@@ -561,7 +589,10 @@ function refreshRow(key) {
 	const html = rowHtml(a);
 	rowCache.set(key, html);
 	const sec = [...$("acct-list").children].find((el) => el.dataset.acct === key);
-	sec?.replaceWith(nodeFrom(html));
+	if (!sec) return;
+	const fresh = nodeFrom(html);
+	sec.replaceWith(fresh);
+	afterMount(fresh);
 }
 
 /* ---------- connect tab ---------- */
@@ -615,9 +646,61 @@ function patchList(list, items, htmlOf, cache) {
 }
 const loadingHtml = () => `<div class="empty">${state.offline ? "Can't reach the app — reopen it." : "Loading…"}</div>`;
 
+/* ---------- value animations (#3): bars and figures from their last render ---------- */
+/**
+ * Last rendered fraction/figure per value slot — "acct|mini:MODEL",
+ * "acct|bal:MODEL#0" (+ ":rem"/":tot" for the token counts), "tile:MODEL".
+ * Keyed DOM patching rebuilds a row whenever its HTML changed, exactly when a
+ * value changed; the slot map is what lets the fresh markup animate from the
+ * OLD value instead of snapping (bars fill from 0 only on the first render).
+ */
+const lastVals = new Map();
+const slotKey = (el) => {
+	const s = el.dataset.slot;
+	if (!s) return null;
+	const acct = el.closest("[data-acct]");
+	return acct ? acct.dataset.acct + "|" + s : s;
+};
+/** Animate every quota bar and figure inside `root` from its last rendered
+ * value, then record the new values. Safe to call repeatedly: unchanged
+ * values resolve to no-ops. */
+function animateValues(root) {
+	if (!root) return;
+	const found = new Map();
+	for (const el of root.querySelectorAll("[data-slot]")) {
+		const k = slotKey(el);
+		if (!k) continue;
+		const rec = found.get(k) ?? {};
+		if (el.matches(".bar > i")) rec.fill = el;
+		else rec.num = el;
+		found.set(k, rec);
+	}
+	for (const [k, rec] of found) {
+		const prev = lastVals.get(k);
+		// read the fresh figure BEFORE setNumber rebuilds the span's contents
+		const numText = rec.num?.textContent;
+		const fracNow = rec.fill ? Number(rec.fill.dataset.frac) : prev?.frac;
+		if (rec.fill) zcaMotion.setBar(rec.fill, Number(rec.fill.dataset.frac), prev ? prev.frac : 0);
+		if (rec.num) zcaMotion.setNumber(rec.num, numText, prev?.num ?? null);
+		lastVals.set(k, { frac: fracNow, num: numText ?? prev?.num });
+	}
+}
+/** After (re)mounting markup: animate the values and reserve the spinner→check
+ * icon slot of every action button so its width never jumps. */
+function afterMount(root) {
+	animateValues(root);
+	for (const btn of root.querySelectorAll("[data-act='connect'], [data-act='disconnect']")) {
+		zcaMotion.buttonState(btn, "idle");
+	}
+}
+
 /* ---------- render ---------- */
 const rowCache = new Map(), connectCache = new Map();
-function renderSummary() { patch($("summary"), summaryHtml()); }
+function renderSummary() {
+	patch($("summary"), summaryHtml());
+	animateValues($("summary"));
+}
+let firstListRender = true;
 function renderAccounts() {
 	if (!state.data) { rowCache.clear(); $("acct-list").innerHTML = loadingHtml(); return; }
 	const keys = new Set(state.data.accounts.map((a) => a.key));
@@ -630,12 +713,26 @@ function renderAccounts() {
 	}
 	patchList($("acct-list"), sortedAccounts(), rowHtml, rowCache);
 	fitCharts();
+	afterMount($("acct-list"));
+	if (firstListRender) {
+		// First load only: the rows rise in with a ≤ 40 ms stagger (≤ 6 rows);
+		// refreshes, sorts and filters never re-run it.
+		firstListRender = false;
+		if (!zcaMotion.isStatic()) {
+			const rows = [...$("acct-list").children];
+			for (const r of rows) r.classList.add("m-enter");
+			zcaMotion.stagger(rows).then(() => {
+				for (const r of rows) if (r.isConnected) r.classList.remove("m-enter");
+			});
+		}
+	}
 }
 function renderConnect() {
 	if (!state.data) { connectCache.clear(); $("connect-list").innerHTML = loadingHtml(); return; }
 	const items = state.data.accounts.filter((a) => a.user?.id && !a.duplicateOf);
 	if (!items.length) { connectCache.clear(); $("connect-list").innerHTML = `<div class="empty">Nothing to connect yet.</div>`; return; }
 	patchList($("connect-list"), items, connectCardHtml, connectCache);
+	afterMount($("connect-list"));
 }
 /** "updated 3 min ago" and every relative time, without touching the rest. */
 function tick() {
@@ -645,8 +742,10 @@ function tick() {
 function renderAll() { renderSummary(); renderAccounts(); renderConnect(); tick(); }
 
 async function load(force) {
+	const ic = $("refresh").querySelector("svg");
 	$("refresh").disabled = true;
 	state.loading = true;
+	zcaMotion.spin(ic, true); // spins through manual and automatic refreshes alike
 	tickCountdown();
 	try {
 		state.data = await api("/api/accounts" + (force ? "?refresh=1" : ""));
@@ -659,6 +758,7 @@ async function load(force) {
 	fitCharts(true); // the lines end at "now": redraw on every fresh answer
 	$("refresh").disabled = false;
 	state.loading = false;
+	zcaMotion.spin(ic, false); // finishes the current turn, leaves no transform
 	state.nextRefreshAt = Date.now() + REFRESH_MS;
 	tickCountdown();
 }
@@ -676,7 +776,7 @@ function tickCountdown() {
 }
 
 /* ---------- events ---------- */
-const BUSY_LABEL = { connect: "Connecting…", disconnect: "Disconnecting…", remove: "Removing…" };
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function runAction(btn) {
 	const { act, key } = btn.dataset;
 	if (act === "remove" && !btn.dataset.armed) {
@@ -686,10 +786,47 @@ async function runAction(btn) {
 		setTimeout(() => { if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = "Remove"; } }, 4000);
 		return;
 	}
-	btn.disabled = true;
-	btn.textContent = BUSY_LABEL[act] ?? "…";
-	const r = await api(`/api/${act}?key=${encodeURIComponent(key)}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
-	if (r.error) alert(r.error);
+	const a = state.data?.accounts.find((x) => x.key === key);
+	if (act === "connect" || act === "disconnect") {
+		// Spinner on the button; a successful connect morphs it into a check
+		// and only then the row/T3 status updates.
+		btn.disabled = true;
+		zcaMotion.buttonState(btn, "loading");
+		const label = btn.querySelector(".btn-label");
+		label.textContent = act === "connect" ? "Connecting…" : "Disconnecting…";
+		const r = await api(`/api/${act}?key=${encodeURIComponent(key)}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
+		if (r.error) {
+			zcaMotion.toast(r.error, { kind: "error" });
+			zcaMotion.buttonState(btn, "idle");
+			label.textContent = act === "connect" ? "Connect to T3 Code" : "Disconnect";
+			btn.disabled = false;
+			return;
+		}
+		if (act === "connect") {
+			await zcaMotion.spinnerToCheck(btn); // loading → check morph → idle
+			zcaMotion.toast(`Connected to T3 Code as “ZCode · ${accountName(a)}”`, { kind: "success" });
+		} else {
+			await pause(600); // the spinner stays long enough to register
+			zcaMotion.toast(`Disconnected “${accountName(a)}” from T3 Code`, { kind: "info" });
+		}
+	} else if (act === "remove") {
+		btn.disabled = true;
+		btn.textContent = "Removing…";
+		const r = await api(`/api/${act}?key=${encodeURIComponent(key)}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
+		if (r.error) {
+			zcaMotion.toast(r.error, { kind: "error" });
+			delete btn.dataset.armed;
+			btn.disabled = false;
+			btn.textContent = "Remove";
+			return;
+		}
+		zcaMotion.toast(`Removed “${accountName(a)}”`, { kind: "success" });
+		const sec = btn.closest(".acct");
+		if (sec?.isConnected) await zcaMotion.dissolve(sec); // collapse + blur + fade first
+		sec?.remove();
+	} else {
+		return;
+	}
 	rowCache.delete(key); connectCache.delete(key); // rebuild that row even if the data looks the same
 	await load(true);
 }
@@ -733,11 +870,12 @@ function cancelRename(key) {
 	$("acct-body-" + domId(key))?.querySelector("[data-rename]")?.focus();
 }
 
-/** Save the nickname (an empty value clears it); errors go through the same alert as every other action. */
+/** Save the nickname (an empty value clears it); errors go through the same toast as every other action. */
 async function saveRename(key, raw) {
 	state.renaming = null;
 	const r = await api(`/api/label?key=${encodeURIComponent(key)}&name=${encodeURIComponent(raw)}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
-	if (r.error) alert(r.error);
+	if (r.error) zcaMotion.toast(r.error, { kind: "error" });
+	else zcaMotion.toast(raw ? "Nickname saved" : "Nickname cleared", { kind: "success" });
 	rowCache.delete(key);
 	await load(false);
 }
@@ -776,13 +914,16 @@ async function copyText(text, btn, idle) {
 }
 
 /* ---------- tabs ---------- */
-function showTab(name) {
+/* The sliding indicator and the cross-fading panels belong to the motion
+   toolkit; app.js only sets aria-selected and lets the tablist sync. */
+const motionTabs = zcaMotion.tabs(document.querySelector(".tabs"), { panels: $("panels") });
+function showTab(name, animate = true) {
 	for (const b of document.querySelectorAll(".tab")) {
 		const on = b.dataset.tab === name;
 		b.setAttribute("aria-selected", String(on));
 		b.tabIndex = on ? 0 : -1;
 	}
-	for (const t of TABS) $("tab-" + t).hidden = t !== name;
+	motionTabs.sync(animate); // slides the indicator, cross-fades the panels
 	try { localStorage.setItem("tab", name); } catch {}
 	if (name === "accounts") fitCharts(); // charts in a hidden tab have no width yet
 	if (name === "add") warmLogin();
@@ -865,7 +1006,7 @@ $("login-cancel").onclick = async () => {
 // The server opens the page itself once the link is ready; these buttons re-open it.
 async function openLogin(mode) {
 	const r = await api(`/api/login/open?mode=${mode}`, { method: "POST" }).catch((err) => ({ error: String(err?.message ?? err) }));
-	if (r?.error) return alert(r.error);
+	if (r?.error) return zcaMotion.toast(r.error, { kind: "error" });
 	showLogin(r);
 }
 $("login-open").onclick = () => openLogin("default");
@@ -917,7 +1058,7 @@ $("hide-no-plan").onchange = (e) => {
 	try { localStorage.setItem("hideNoPlan", state.hideNoPlan ? "1" : "0"); } catch {}
 	renderAccounts();
 };
-showTab(boot.tab ?? (TABS.includes(stored) ? stored : "accounts"));
+showTab(boot.tab ?? (TABS.includes(stored) ? stored : "accounts"), false); // initial placement, no slide on boot
 document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 document.querySelector(".tabs").addEventListener("keydown", onTabKey);
 $("refresh").onclick = () => load(true);
