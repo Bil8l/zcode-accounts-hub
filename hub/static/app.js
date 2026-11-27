@@ -577,7 +577,7 @@ function connectCardHtml(a) {
 	];
 	const manual = fields.map(([label, value]) => `<div class="field"><span class="field-label">${esc(label)}</span><code>${esc(value)}</code><button class="btn" type="button" data-copy="${esc(value)}">Copy</button></div>`).join("");
 	return `<section class="card" data-acct="${esc(a.key)}">
-<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span></div><div class="conn-mail">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
+<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span></div><div class="conn-mail" title="${esc(a.user?.email || "")}">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
 <div class="conn-t3"><span class="conn-t3-text">${esc(t3Text(a))}</span>${t3Button(a)}</div>
 <details><summary>Setup values</summary><div class="fields">${manual}</div></details>
 </section>`;
