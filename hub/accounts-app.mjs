@@ -23,7 +23,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, statSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -37,7 +37,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ZCA_PORT) || 47321;
 const DEMO = process.env.ZCA_DEMO === "1";
 const STATIC_DIR = path.join(HERE, "static");
-const STATIC_TYPES = { ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json" };
+const STATIC_TYPES = { ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json; charset=utf-8" };
 const HOME = os.homedir();
 const MAIN_TREE = path.join(HOME, ".zcode");
 const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
@@ -385,8 +385,18 @@ const server = http.createServer(async (req, res) => {
 		return res.end(readFileSync(path.join(HERE, "accounts-app.html"), "utf8").replace("__TOKEN__", TOKEN));
 	}
 	if (url.pathname.startsWith("/static/")) {
-		const file = path.join(STATIC_DIR, path.normalize(decodeURIComponent(url.pathname.slice(8))));
-		if (!file.startsWith(STATIC_DIR + path.sep) || !existsSync(file)) return json(res, 404, { error: "not found" });
+		let rel = "";
+		try {
+			rel = path.normalize(decodeURIComponent(url.pathname.slice(8)));
+		} catch {
+			return json(res, 404, { error: "not found" });
+		}
+		// Assets only: never dotfiles (.gitignore, .hidden) or the .mjs sources.
+		if (rel.startsWith("..") || path.isAbsolute(rel) || /(^|[\\/])\./.test(rel) || path.extname(rel).toLowerCase() === ".mjs") {
+			return json(res, 404, { error: "not found" });
+		}
+		const file = path.join(STATIC_DIR, rel);
+		if (!file.startsWith(STATIC_DIR + path.sep) || !existsSync(file) || statSync(file).isDirectory()) return json(res, 404, { error: "not found" });
 		res.writeHead(200, { "Content-Type": STATIC_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream", "Cache-Control": "no-store" });
 		return res.end(readFileSync(file));
 	}

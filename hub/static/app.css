@@ -266,11 +266,11 @@ code { font-family: var(--font-mono); }
 
 /* 6. Account rows --------------------------------------------------------------------- */
 .acct { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); overflow: hidden; }
-/* The whole collapsed row is one real button: avatar | name + status | chevron, mini-bars below. */
+/* The whole collapsed row is one real button: avatar | name + status + mini-bars | chevron. */
 .row {
 	appearance: none;
 	display: grid;
-	grid-template-columns: 24px minmax(0, 1fr);
+	grid-template-columns: 24px minmax(0, 1fr) 16px;
 	column-gap: var(--s3);
 	align-items: start;
 	align-content: center;
@@ -286,7 +286,7 @@ code { font-family: var(--font-mono); }
 }
 .row:hover { background: var(--surface-2); }
 .row:focus-visible { outline-offset: -2px; border-radius: var(--r-3); }
-.row-main { display: grid; grid-template-columns: minmax(0, 1fr) 16px; column-gap: var(--s2); min-width: 0; }
+.row-main { display: grid; min-width: 0; }
 .row-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 20px; }
 .row-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

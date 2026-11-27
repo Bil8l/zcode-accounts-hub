@@ -92,7 +92,7 @@ function accountStatus(a) {
 	if (best <= 0.2) return { tone: "warn", label: "Low" };
 	return { tone: "ok", label: "Ready" };
 }
-const statusHtml = (s) => `<span class="status st-${s.tone}"><i class="dot" aria-hidden="true"></i>${s.label}</span>;
+const statusHtml = (s) => `<span class="status st-${s.tone}"><i class="dot" aria-hidden="true"></i>${s.label}</span>`;
 
 /** Why an account has no bars: [note for the row, sentence for the expanded row]. */
 const PROBLEMS = {
@@ -199,8 +199,8 @@ function chartDomain(series) {
 	};
 	let t0 = firstWithin(CHART.rangeMs);
 	if (!Number.isFinite(t0)) t0 = firstWithin(7 * CHART.rangeMs);
-	if (!Number.isFinite(t0)) t0 = Math.min(...series.flatMap((s) => s.pts).map((p) => p[0])));
-	const t1 = Math.max(now, ...series.flatMap((s) => s.pts).map((p) => p[0])));
+	if (!Number.isFinite(t0)) t0 = Math.min(...series.flatMap((s) => s.pts).map((p) => p[0]));
+	const t1 = Math.max(now, ...series.flatMap((s) => s.pts).map((p) => p[0]));
 	if (t1 - t0 < 10 * 60e3) t0 = t1 - 10 * 60e3;
 	return { t0, t1 };
 }
@@ -518,6 +518,7 @@ function showLogin(s) {
 	panel.hidden = s.state === "idle";
 	panel.dataset.tone = { done: "ok", failed: "bad", duplicate: "bad" }[s.state] ?? "";
 	$("login-msg").textContent = s.message || "";
+	$("login-url").textContent = s.url || "";
 	$("login-linkbox").hidden = !(waiting && s.url);
 	$("login-cancel").hidden = !waiting;
 	$("login-start").disabled = waiting;
