@@ -780,8 +780,11 @@ function showTab(name) {
 	}
 	for (const t of TABS) $("tab-" + t).hidden = t !== name;
 	$("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
-	if (name !== "settings") lastTab = name;
-	try { localStorage.setItem("tab", name); } catch {}
+	// Settings is a detour: the app reopens on the last real tab, never on Settings.
+	if (name !== "settings") {
+		lastTab = name;
+		try { localStorage.setItem("tab", name); } catch {}
+	}
 	if (name === "accounts") fitCharts(); // charts in a hidden tab have no width yet
 	if (name === "add") warmLogin();
 	if (name === "settings") renderSettings();

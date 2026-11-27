@@ -29,7 +29,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -144,9 +144,15 @@ function scheduleRefresh() {
 	refreshTimer = setTimeout(() => readAccounts(true).catch(() => {}), Math.max(1000, nextAt() - Date.now()));
 	refreshTimer.unref();
 }
+let forcedNext = null;
 function readAccounts(force) {
-	// A forced read needs data newer than the call (a sign-in just finished), so it runs after a refresh already under way.
-	if (inflight) return force ? inflight.then(() => readAccounts(true), () => readAccounts(true)) : inflight;
+	// A forced read needs data newer than the call (a sign-in just finished), so it runs after a refresh
+	// already under way. Every forced caller meanwhile shares that one follow-up read.
+	if (inflight && force) {
+		const again = () => { forcedNext = null; return readAccounts(true); };
+		return (forcedNext ??= inflight.then(again, again));
+	}
+	if (inflight) return inflight;
 	if (!force && cache && Date.now() - cache.at < refreshMs()) return Promise.resolve(cache.data);
 	inflight = probeAll().finally(() => {
 		inflight = null;
@@ -176,6 +182,25 @@ async function probeAll() {
 	} catch {}
 	cache = { at: now, data };
 	return data;
+}
+
+/**
+ * Drop samples older than HISTORY_DAYS (run at start). The app now records
+ * around the clock while it sits in the tray, so the file would otherwise grow
+ * without end, and every read goes through all of it.
+ */
+function trimHistory() {
+	try {
+		const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
+		const lines = readFileSync(HISTORY_FILE, "utf8").split("\n").filter(Boolean);
+		const kept = lines.filter((l) => {
+			try { return JSON.parse(l).t >= cutoff; } catch { return false; }
+		});
+		if (kept.length === lines.length) return;
+		const tmp = HISTORY_FILE + ".tmp";
+		writeFileSync(tmp, kept.join("\n") + (kept.length ? "\n" : ""));
+		renameSync(tmp, HISTORY_FILE);
+	} catch {}
 }
 
 /** { history: fraction left per balance for the charts, used: last use per account (usage.mjs) }. */
@@ -683,17 +708,22 @@ function sweepAbandonedSignIns() {
 
 /* ---------------- tray icon (settings.closeToTray, or --tray) ---------------- */
 let tray = null;
-// --no-open (tests, scripts) never shows an icon unless --tray asks for one.
-const trayWanted = () => TRAY_START || (settings.closeToTray && !NO_OPEN);
+// --tray (Start with Windows) shows the icon until a window first opens; after
+// that "When I close the window" decides, like any other start. --no-open
+// (tests, scripts) and demo mode never show one unless --tray asks.
+let windowOpened = false;
+const trayWanted = () => (TRAY_START && !windowOpened) || (settings.closeToTray && (TRAY_START || (!NO_OPEN && !DEMO)));
 /** Start or stop the tray helper (tray.ps1) to match the settings. It reports "open" / "quit" on stdout. */
 function syncTray() {
 	if (trayWanted() && !tray) {
+		// stdin is a pipe the icon watches: closing it (stopTray, or this process dying) makes the icon hide itself and exit.
 		const child = spawn("powershell.exe", ["-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "tray.ps1"), "-ParentPid", String(process.pid), "-Icon", path.join(STATIC_DIR, "icon.ico")], {
 			windowsHide: true,
-			stdio: ["ignore", "pipe", "ignore"],
+			stdio: ["pipe", "pipe", "ignore"],
 		});
 		tray = child;
-		child.on("error", () => (tray = null));
+		child.on("error", () => { if (tray === child) tray = null; });
+		child.stdin.on("error", () => {});
 		child.on("exit", () => { if (tray === child) tray = null; });
 		let buf = "";
 		child.stdout.on("data", (d) => {
@@ -701,44 +731,69 @@ function syncTray() {
 			for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) {
 				const word = buf.slice(0, i).trim();
 				if (word === "open") openWindow();
-				if (word === "quit") process.exit(0);
+				if (word === "quit") {
+					cancelLogin(); // don't leave a sign-in tool running
+					process.exit(0);
+				}
 			}
 		});
 	} else if (!trayWanted() && tray) {
-		const t = tray;
-		tray = null;
-		try { t.kill(); } catch {}
+		stopTray();
 	}
+}
+/** Close the icon's stdin; it hides itself (no ghost icon, unlike killing it) and exits. */
+function stopTray() {
+	const t = tray;
+	tray = null;
+	try { t?.stdin.end(); } catch {}
 }
 
 /* ---------------- start with Windows (HKCU Run key) ---------------- */
 // ZCA_RUN_KEY points the tests at a scratch key; never set it in normal use.
 const RUN_KEY = process.env.ZCA_RUN_KEY || "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME = "ZCode Accounts";
-function syncStartWithWindows() {
+/** Write (on) or remove (off) the Run value. It points at this copy of the app, so it is rewritten at every start while on. */
+function setStartWithWindows(on) {
 	return new Promise((resolve, reject) => {
 		const command = `"${path.join(process.env.WINDIR ?? "C:\\Windows", "System32", "wscript.exe")}" "${path.join(HERE, "ZCode Accounts.vbs")}" --tray`;
-		const args = settings.startWithWindows ? ["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", command, "/f"] : ["delete", RUN_KEY, "/v", RUN_NAME, "/f"];
+		const args = on ? ["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", command, "/f"] : ["delete", RUN_KEY, "/v", RUN_NAME, "/f"];
 		execFile("reg.exe", args, { windowsHide: true, timeout: 5000 }, (err, _out, errText) => {
 			// Deleting a value that isn't there is fine.
-			if (err && settings.startWithWindows) return reject(new Error("Couldn't change Start with Windows: " + String(errText || err.message).trim()));
+			if (err && on) return reject(new Error("Couldn't turn on Start with Windows: " + String(errText || err.message).trim()));
 			resolve();
 		});
 	});
 }
 
-async function changeSettings(change) {
+// One change at a time: two quick clicks must not run reg add and reg delete side by side.
+let settingsQueue = Promise.resolve();
+function changeSettings(change) {
+	const run = settingsQueue.then(() => applySettings(change));
+	settingsQueue = run.catch(() => {});
+	return run;
+}
+async function applySettings(change) {
 	const prev = settings;
-	settings = DEMO ? { ...settings, ...cleanSettings(change) } : writeSettings(change);
-	if (DEMO) return settings;
+	const next = { ...settings, ...cleanSettings(change) };
+	if (DEMO) return (settings = next);
+	// Windows first: if the Run value can't be written, nothing is saved and the checkbox stays as it was.
+	if (next.startWithWindows !== prev.startWithWindows) await setStartWithWindows(next.startWithWindows);
+	settings = writeSettings(change);
 	if (settings.refreshSec !== prev.refreshSec) scheduleRefresh();
 	if (settings.closeToTray !== prev.closeToTray) syncTray();
-	if (settings.startWithWindows !== prev.startWithWindows) await syncStartWithWindows();
 	logAction(`settings    ${JSON.stringify(cleanSettings(change))}`);
 	return settings;
 }
 
+let lastOpenAt = 0;
 function openWindow() {
+	// A double click on the tray icon sends "open" twice: one window is enough.
+	if (Date.now() - lastOpenAt < 2000) return;
+	lastOpenAt = Date.now();
+	if (!windowOpened) {
+		windowOpened = true;
+		syncTray(); // a --tray start hands the icon over to "When I close the window"
+	}
 	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
 	const target = `http://127.0.0.1:${PORT}/`;
 	if (edge) {
@@ -756,7 +811,7 @@ process.on("exit", () => {
 	const s = standby;
 	dropStandby();
 	if (s) cleanupFolder(s.folder);
-	try { tray?.kill(); } catch {} // the icon also removes itself within 2 s when this process is gone
+	stopTray(); // the pipe also closes by itself when this process ends, so the icon goes either way
 });
 
 server.on("error", (e) => {
@@ -773,7 +828,9 @@ server.listen(PORT, "127.0.0.1", () => {
 	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
 	if (!DEMO) {
 		sweepAbandonedSignIns();
+		trimHistory();
 		readAccounts(true).catch(() => {}); // first reading; it schedules the next one
+		if (settings.startWithWindows) setStartWithWindows(true).catch(() => {}); // keep the Run value pointing at this copy
 	}
 	if (!NO_OPEN) openWindow();
 	syncTray();
