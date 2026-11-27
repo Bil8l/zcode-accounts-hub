@@ -36,7 +36,7 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
-	sort: "quota", // "quota" = most quota left first, "name" = alphabetical
+	sort: "quota", // a key of SORTS: "quota" most % left · "least" least % left · "runout" runs out first · "name"
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
@@ -73,10 +73,10 @@ const barHtml = (f) => `<span class="bar" aria-hidden="true"><i style="--x:${(f 
 
 /* ---------- accounts ---------- */
 const balancesOf = (a) => (a.balances ?? []).slice().sort((x, y) => (y.priority ?? 0) - (x.priority ?? 0));
-/** Display name: the nickname when one is set, else the Z.AI account name. */
-const accountName = (a) => a.label || a.user?.name || (a.isMain ? "Main account" : a.key);
+/** Display name: the nickname when one is set, else the Z.AI account name, else the folder key. */
+const accountName = (a) => a.label || a.user?.name || a.key;
 /** The name behind the nickname (shown as secondary text / title when renamed). */
-const originalName = (a) => a.user?.name || (a.isMain ? "Main account" : a.key);
+const originalName = (a) => a.user?.name || a.key;
 const nameOf = (key) => { const a = state.data?.accounts.find((x) => x.key === key); return a ? accountName(a) : key; };
 const domId = (key) => key.replace(/[^\w-]/g, "_");
 const initial = (name) => esc(name[0]?.toUpperCase() || "?");
@@ -110,34 +110,36 @@ const statusHtml = (s) => `<span class="status st-${s.tone}"><i class="dot" aria
 
 /** Why an account has no bars: [note for the row, sentence for the expanded row]. */
 const PROBLEMS = {
-	offline: ["Couldn't reach Z.AI just now", "Couldn't reach Z.AI just now. This usually clears up by itself — try <b>Refresh</b>."],
-	setup: ["Setup needed", "This account's folder isn't fully set up yet."],
-	error: ["Couldn't read this account", "Couldn't read this account right now. Try <b>Refresh</b>."],
+	offline: ["Can't reach Z.AI", "Can't reach Z.AI just now — try <b>Refresh</b>."],
+	setup: ["Setup needed", "This account isn't fully set up yet."],
+	error: ["Couldn't read this account", "Couldn't read it just now — try <b>Refresh</b>."],
 };
 function accountProblem(a) {
-	if (a.duplicateOf) return [`Same account as ${nameOf(a.duplicateOf)}`, `Same Z.AI account as <b>${esc(nameOf(a.duplicateOf))}</b> — this folder only repeats it, so it's safe to remove.`];
+	if (a.duplicateOf) return [`Same account as ${nameOf(a.duplicateOf)}`, `Same Z.AI account as <b>${esc(nameOf(a.duplicateOf))}</b> — safe to remove.`];
 	if (!a.ok) {
-		if (a.error === "signed_out") return ["Sign-in expired — add it again", "The sign-in for this account expired. Add it again under <b>Add account</b>."];
-		if (a.error === "not_signed_in") return ["No sign-in in this folder", "This folder has no sign-in. Add the account again under <b>Add account</b>."];
+		if (a.error === "signed_out") return ["Sign-in expired", "Sign-in expired — add it again under <b>Add account</b>."];
+		if (a.error === "not_signed_in") return ["No sign-in", "No sign-in in this folder — add it again under <b>Add account</b>."];
 		return PROBLEMS[a.error === "timeout" || a.error === "network" ? "offline" : a.error === "no_device_id" ? "setup" : "error"];
 	}
-	if (!balancesOf(a).length) return ["No ZCode plan on this account", "No ZCode plan on this account yet."];
+	if (!balancesOf(a).length) return ["No plan on this account", "No ZCode plan on this account."];
 	return null;
 }
 
+/** One line for the card's T3 status. The provider is "ZCode · <name>" — the card header shows that name, so it isn't repeated here. */
 function t3Text(a) {
 	if (!a.t3?.connected) return "Not in T3 Code";
-	return `Connected as “${a.t3.displayName || "ZCode"}”${a.t3.enabled === false ? " (switched off in T3 Code)" : ""}`;
+	return `Connected${a.t3.enabled === false ? " (off in T3 Code)" : ""}`;
 }
-/** Whether this account can be its own T3 Code provider (not the main one, a duplicate or one without a sign-in). */
-const canConnect = (a) => !a.isMain && !!a.user?.id && !a.duplicateOf && a.error !== "signed_out" && a.error !== "not_signed_in";
+/** Whether this account can be its own T3 Code provider (not a duplicate or one without a sign-in). */
+const canConnect = (a) => !!a.user?.id && !a.duplicateOf && a.error !== "signed_out" && a.error !== "not_signed_in";
 /** The one T3 Code action this account allows, if any. */
 function t3Button(a) {
 	if (!canConnect(a)) return "";
 	if (!a.t3?.connected) return `<button class="btn btn-primary" type="button" data-act="connect" data-key="${esc(a.key)}">Connect to T3 Code</button>`;
 	return a.t3.ours ? `<button class="btn" type="button" data-act="disconnect" data-key="${esc(a.key)}">Disconnect</button>` : "";
 }
-const removeButton = (a) => (a.isMain ? "" : `<button class="btn btn-danger" type="button" data-act="remove" data-key="${esc(a.key)}">Remove</button>`);
+// Remove is on every account; the two-step confirm guards the click.
+const removeButton = (a) => `<button class="btn btn-danger" type="button" data-act="remove" data-key="${esc(a.key)}">Remove</button>`;
 
 /** Totals over every listed account. A duplicate folder is the same Z.AI account, so it is skipped. */
 function summaryData() {
@@ -162,14 +164,23 @@ function summaryData() {
 /* ---------- sort & filter ---------- */
 /** The account's best % left across balances — what "Ready / Low / Used up" uses. Accounts without balances rank last. */
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
+/** Least-left order with the accounts without balances still last. */
+const leastFrac = (k) => (k.frac < 0 ? Infinity : k.frac);
+/** Each sort compares precomputed keys { frac, runsOut, name } (see sortedAccounts). */
 const SORTS = {
-	quota: (x, y) => bestFrac(y) - bestFrac(x),
-	name: (x, y) => accountName(x).localeCompare(accountName(y)),
+	quota: (x, y) => y.frac - x.frac,
+	least: (x, y) => leastFrac(x) - leastFrac(y),
+	// Same rule as the "empty ~time" row hint; accounts that last until the refill follow, least left first.
+	runout: (x, y) => x.runsOut - y.runsOut || leastFrac(x) - leastFrac(y),
+	name: (x, y) => x.name.localeCompare(y.name),
 };
 /** The accounts tab list, sorted per the toolbar; ties always break by name. */
 function sortedAccounts() {
 	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
-	return list.sort((x, y) => SORTS[state.sort](x, y) || accountName(x).localeCompare(accountName(y)) || x.key.localeCompare(y.key));
+	// Keys are computed once per account: the forecast re-reads the whole history on every call.
+	const keys = new Map(list.map((a) => [a, { frac: bestFrac(a), runsOut: state.sort === "runout" ? emptyAt(a) ?? Infinity : Infinity, name: accountName(a) }]));
+	const by = SORTS[state.sort] ?? SORTS.quota;
+	return list.sort((x, y) => by(keys.get(x), keys.get(y)) || keys.get(x).name.localeCompare(keys.get(y).name) || x.key.localeCompare(y.key));
 }
 
 /* ---------- chart series: a color per model, a dash per extra balance of that model ---------- */
@@ -272,13 +283,13 @@ function chartSvg(a, width) {
 		const last = pts[pts.length - 1];
 		return `<path d="${d}" fill="none" style="stroke:${s.color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/><circle cx="${x(last[0]).toFixed(1)}" cy="${y(last[1]).toFixed(1)}" r="2.5" style="fill:${s.color}"/>`;
 	}).join("");
-	return `<svg viewBox="0 0 ${width} ${H}" width="${width}" height="${H}" role="img" tabindex="0" aria-label="Quota left over time, one line per balance. Focus the chart and use the left and right arrow keys to read values at a point.">${grid}${ticks}${lines}</svg>`;
+	return `<svg viewBox="0 0 ${width} ${H}" width="${width}" height="${H}" role="img" tabindex="0" aria-label="Quota left over time, one line per balance. Focus the chart and use the arrow keys to read values.">${grid}${ticks}${lines}</svg>`;
 }
 
 function chartSection(a) {
 	const series = chartSeries(a);
 	if (!series.length) {
-		return `<section class="sec"><h3 class="sec-title overline">Usage</h3><div class="chart-empty">No readings yet — the line builds up with every refresh.</div></section>`;
+		return `<section class="sec"><h3 class="sec-title overline">Usage</h3><div class="chart-empty">No readings yet.</div></section>`;
 	}
 	const legend = series.map((s) => `<li><i class="swatch" style="--c:${s.color}"${s.dash ? ` data-dash="${DASHES.indexOf(s.dash)}"` : ""}></i>${esc(s.label)}</li>`).join("");
 	const seg = `<div class="seg" role="group" aria-label="Chart range">
@@ -387,18 +398,23 @@ function hideCursor(el) {
 /* ---------- accounts tab: HTML per section ---------- */
 /** Burn-rate forecast for one balance, or null when there is too little data. */
 const forecastOf = (a, b) => window.zcaForecast?.forecast(state.data?.history?.[`${a.key}|${b.id}`], b) ?? null;
-/** Earliest "runs out before the refill" among an account's balances, for the tiny hint in the collapsed row. */
-function emptyHint(a) {
+/** Earliest "runs out before the refill" time (ms) among an account's balances, or null. */
+function emptyAt(a) {
 	let t = null;
 	for (const b of balancesOf(a)) {
 		const f = forecastOf(a, b);
 		if (f?.beforeReset && f.runsOutAt && (t === null || f.runsOutAt < t)) t = f.runsOutAt;
 	}
+	return t;
+}
+/** The tiny hint in the collapsed row. */
+function emptyHint(a) {
+	const t = emptyAt(a);
 	return t ? `empty ~${fmtClock(t / 1000)}` : "";
 }
 
 function summaryHtml() {
-	if (!state.data) return `<div class="empty">${state.offline ? "Can't reach the app — close and reopen it." : "Loading accounts…"}</div>`;
+	if (!state.data) return `<div class="empty">${state.offline ? "Can't reach the app — reopen it." : "Loading…"}</div>`;
 	const { accounts, models, ready, low, nextRefill } = summaryData();
 	const tally = [];
 	if (ready) tally.push(`<b class="st-ok">${ready} ready</b>`);
@@ -406,8 +422,8 @@ function summaryHtml() {
 	if (!tally.length) tally.push(accounts.length ? `<b class="st-mute">none ready</b>` : "no accounts yet");
 	const tiles = models.length
 		? `<div class="tiles">${models.map((m) => `<div class="tile"><div class="tile-model">${esc(m.model)}</div><div class="tile-value">${fmtUnits(m.remaining)}<small>left</small></div></div>`).join("")}</div>`
-		: `<div class="summary-foot">No plan quota found yet.</div>`;
-	const refill = nextRefill ? `<div class="summary-foot">Daily refill in <span data-in="${nextRefill}">${fmtIn(nextRefill)}</span> · ${fmtClock(nextRefill + 1)}</div>` : "";
+		: `<div class="summary-foot">No plan quota yet.</div>`;
+	const refill = nextRefill ? `<div class="summary-foot">Refill in <span data-in="${nextRefill}">${fmtIn(nextRefill)}</span> · ${fmtClock(nextRefill + 1)}</div>` : "";
 	return `<div class="summary-head"><span class="overline">All accounts</span><span class="summary-meta">${tally.join(" · ")}</span></div>${tiles}${refill}`;
 }
 
@@ -429,7 +445,7 @@ function rowHtml(a) {
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
 <span class="avatar${a.user?.id ? "" : " is-off"}" aria-hidden="true">${initial(name)}</span>
 <span class="row-main">
-<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${a.isMain ? `<span class="tag">Main</span>` : ""}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
+<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span></span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
 ${barsHtml(a)}
 </span>
 <span class="chev" aria-hidden="true">${ICON_CHEV}</span>
@@ -468,7 +484,7 @@ function acctHeadHtml(a) {
 	if (state.renaming === a.key) {
 		return `<div class="acct-head is-renaming">
 <input class="rename-input" type="text" maxlength="40" value="${esc(a.label ?? "")}" placeholder="${esc(orig)}" aria-label="Nickname for ${esc(orig)}">
-<span class="rename-hint">Enter saves · Esc cancels · clearing the field removes the nickname</span>
+<span class="rename-hint">Enter saves · Esc cancels · clear to remove</span>
 </div>`;
 	}
 	return `<div class="acct-head">
@@ -536,13 +552,14 @@ function connectCardHtml(a) {
 		["Argument", c.bridge],
 		["Variable", "ZCODE_BIN"],
 		["Value", c.zcodeBin],
-		...(a.isMain ? [] : [["Variable", "ZCODE_HOME"], ["Value", a.tree]]),
+		["Variable", "ZCODE_HOME"],
+		["Value", a.tree],
 	];
 	const manual = fields.map(([label, value]) => `<div class="field"><span class="field-label">${esc(label)}</span><code>${esc(value)}</code><button class="btn" type="button" data-copy="${esc(value)}">Copy</button></div>`).join("");
 	return `<section class="card" data-acct="${esc(a.key)}">
-<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span>${a.isMain ? `<span class="tag">Main</span>` : ""}</div><div class="conn-mail">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
+<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span></div><div class="conn-mail">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
 <div class="conn-t3"><span class="conn-t3-text">${esc(t3Text(a))}</span>${t3Button(a)}</div>
-<details><summary>Manual setup values</summary><div class="fields">${manual}</div></details>
+<details><summary>Setup values</summary><div class="fields">${manual}</div></details>
 </section>`;
 }
 
@@ -575,7 +592,7 @@ function patchList(list, items, htmlOf, cache) {
 		prev = el;
 	}
 }
-const loadingHtml = () => `<div class="empty">${state.offline ? "Can't reach the app — close and reopen it." : "Loading accounts…"}</div>`;
+const loadingHtml = () => `<div class="empty">${state.offline ? "Can't reach the app — reopen it." : "Loading…"}</div>`;
 
 /* ---------- render ---------- */
 const rowCache = new Map(), connectCache = new Map();
@@ -584,13 +601,19 @@ function renderAccounts() {
 	if (!state.data) { rowCache.clear(); $("acct-list").innerHTML = loadingHtml(); return; }
 	const keys = new Set(state.data.accounts.map((a) => a.key));
 	for (const key of [...state.expanded]) if (!keys.has(key)) state.expanded.delete(key);
+	if (!state.data.accounts.length) {
+		// Fresh app: nothing signed in yet — point straight at the add tab.
+		rowCache.clear();
+		$("acct-list").innerHTML = `<div class="empty">No accounts yet.<div class="btn-row"><button class="btn btn-primary" type="button" data-goto="add">Add account</button></div></div>`;
+		return;
+	}
 	patchList($("acct-list"), sortedAccounts(), rowHtml, rowCache);
 	fitCharts();
 }
 function renderConnect() {
 	if (!state.data) { connectCache.clear(); $("connect-list").innerHTML = loadingHtml(); return; }
 	const items = state.data.accounts.filter((a) => a.user?.id && !a.duplicateOf);
-	if (!items.length) { connectCache.clear(); $("connect-list").innerHTML = `<div class="empty">No accounts to connect yet.</div>`; return; }
+	if (!items.length) { connectCache.clear(); $("connect-list").innerHTML = `<div class="empty">Nothing to connect yet.</div>`; return; }
 	patchList($("connect-list"), items, connectCardHtml, connectCache);
 }
 /** "updated 3 min ago" and every relative time, without touching the rest. */
@@ -638,7 +661,7 @@ async function runAction(btn) {
 	if (act === "remove" && !btn.dataset.armed) {
 		// Two-step confirm: the first click arms the button for a few seconds.
 		btn.dataset.armed = "1";
-		btn.textContent = "Click again to remove";
+		btn.textContent = "Confirm remove";
 		setTimeout(() => { if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = "Remove"; } }, 4000);
 		return;
 	}
@@ -653,6 +676,8 @@ async function runAction(btn) {
 document.addEventListener("click", (e) => {
 	const copy = e.target.closest("[data-copy]");
 	if (copy) return copyText(copy.dataset.copy, copy, "Copy");
+	const jump = e.target.closest("[data-goto]");
+	if (jump) return showTab(jump.dataset.goto);
 	const seg = e.target.closest("[data-range]");
 	if (seg && seg.getAttribute("aria-pressed") !== "true") {
 		state.range = seg.dataset.range;
@@ -765,7 +790,10 @@ function showLogin(s) {
 	$("login-linkbox").hidden = !(waiting && s.url);
 	$("login-cancel").hidden = !waiting;
 	$("login-start").disabled = waiting;
-	if (waiting && was !== "waiting") $("login-open").textContent = "Open in private window";
+	if (waiting && was !== "waiting") {
+		$("login-open").textContent = "Open sign-in page";
+		$("login-private").textContent = "Private window";
+	}
 }
 function stopLoginPolling() { clearInterval(loginTimer); loginTimer = null; }
 function pollLogin() {
@@ -792,11 +820,14 @@ $("login-cancel").onclick = async () => {
 	await api("/api/login/cancel", { method: "POST" }).catch(() => null);
 	showLogin((await api("/api/login/status").catch(() => null)) ?? { state: "cancelled", message: "Sign-in cancelled." });
 };
-$("login-open").onclick = async () => {
-	const r = await api("/api/login/open", { method: "POST" }).catch((err) => ({ error: String(err) }));
-	if (r.error) alert(r.error);
-	else $("login-open").textContent = `Opened in ${r.browser} — sign in there`;
-};
+// The server opens the page itself once the link is ready; these buttons re-open it.
+async function openLogin(mode, btn) {
+	const r = await api(`/api/login/open?mode=${mode}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
+	if (r.error) return alert(r.error);
+	btn.textContent = `Opened in ${r.browser} — sign in there`;
+}
+$("login-open").onclick = () => openLogin("default", $("login-open"));
+$("login-private").onclick = () => openLogin("private", $("login-private"));
 $("login-copy").onclick = () => copyText($("login-url").textContent, $("login-copy"), "Copy link");
 
 /* ---------- boot ---------- */
@@ -824,14 +855,18 @@ function applyHook(hook) {
 const boot = readHash();
 let stored = "accounts";
 try { stored = localStorage.getItem("tab") || "accounts"; } catch {}
-try { state.sort = localStorage.getItem("sort") === "name" ? "name" : "quota"; } catch {}
+try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; } catch {}
 try { state.hideNoPlan = localStorage.getItem("hideNoPlan") === "1"; } catch {}
 try { state.range = localStorage.getItem("chartRange") === "week" ? "week" : "day"; } catch {}
-$("sort-select").value = state.sort;
+const showSort = () => document.querySelectorAll("#sort-seg [data-sort]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sort === state.sort)));
+showSort();
 $("hide-no-plan").checked = state.hideNoPlan;
-$("sort-select").onchange = (e) => {
-	state.sort = e.target.value;
+$("sort-seg").onclick = (e) => {
+	const b = e.target.closest("[data-sort]");
+	if (!b || b.dataset.sort === state.sort) return;
+	state.sort = b.dataset.sort;
 	try { localStorage.setItem("sort", state.sort); } catch {}
+	showSort();
 	renderAccounts();
 };
 $("hide-no-plan").onchange = (e) => {

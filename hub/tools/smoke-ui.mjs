@@ -7,7 +7,8 @@
  *   chart range switch + keyboard readout · nicknames (set / show / clear /
  *   connect-tab provider name / T3 status) · refresh countdown (ticks, resets)
  *   expand/collapse · connect · disconnect · two-step remove · sign-in
- *   start/cancel · copy buttons · zero console errors
+ *   start/cancel · open-in-browser buttons · empty state · copy buttons ·
+ *   zero console errors
  *
  * Usage: node hub/tools/smoke-ui.mjs
  * Starts its own demo server on a random port and a throwaway Edge profile —
@@ -162,16 +163,28 @@ try {
 	const order0 = await evalJs(rows());
 	check("default sort 'Most quota left' (stock 99.98% > main 98.4% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
 	check("accounts without balances sort last", order0.slice(3).every((k) => ["acct-demo-empty", "acct-demo-out", "acct-demo-dup"].includes(k)), JSON.stringify(order0.slice(3)));
-	await evalJs(`(() => { const s = document.getElementById('sort-select'); s.value = 'name'; s.dispatchEvent(new Event('change')); })()`);
-	await sleep(100);
+	const pressedSort = () => evalJs(`[...document.querySelectorAll('#sort-seg [aria-pressed="true"]')].map(b => b.dataset.sort)`);
+	const sortBy = async (key) => { await evalJs(`document.querySelector('#sort-seg [data-sort="${key}"]').click()`); await sleep(100); };
+	check("sort is a row of buttons, 'Most left' pressed by default", JSON.stringify(await pressedSort()) === '["quota"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
+	// Least left: low 8% < main 98.4% < stock 99.98%; accounts without balances still last (by name).
+	const LEAST_ORDER = ["acct-demo-low", "main", "acct-demo-stock", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	await sortBy("least");
+	check("least-left sort, no-plan accounts still last", JSON.stringify(await evalJs(rows())) === JSON.stringify(LEAST_ORDER), JSON.stringify(await evalJs(rows())));
+	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["least"]', JSON.stringify(await pressedSort()));
+	// Runs out first: low is the only balance on pace to empty before its refill; the rest follow least-left.
+	await sortBy("runout");
+	check("runs-out-first sort puts the 'empty ~time' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(LEAST_ORDER), JSON.stringify(await evalJs(rows())));
+	await sortBy("name");
 	const NAME_ORDER = ["acct-demo-out", "main", "acct-demo-low", "acct-demo-empty", "acct-demo-dup", "acct-demo-stock"];
 	const order1 = await evalJs(rows());
 	check("name sort reorders rows", JSON.stringify(order1) === JSON.stringify(NAME_ORDER), JSON.stringify(order1));
 	await navigate();
-	check("sort choice remembered after reload", (await evalJs(`document.getElementById('sort-select').value`)) === "name");
+	check("sort choice remembered after reload", JSON.stringify(await pressedSort()) === '["name"]', JSON.stringify(await pressedSort()));
 	check("sorted order restored after reload", JSON.stringify(await evalJs(rows())) === JSON.stringify(NAME_ORDER), JSON.stringify(await evalJs(rows())));
-	await evalJs(`(() => { const s = document.getElementById('sort-select'); s.value = 'quota'; s.dispatchEvent(new Event('change')); })()`);
-	await sleep(100);
+	await sortBy("runout");
+	await navigate();
+	check("a new sort ('runout') is remembered after reload too", JSON.stringify(await pressedSort()) === '["runout"]', JSON.stringify(await pressedSort()));
+	await sortBy("quota");
 	await evalJs(`(() => { const c = document.getElementById('hide-no-plan'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
 	await sleep(100);
 	check("hide-no-plan keeps only the three accounts with plans", JSON.stringify(await evalJs(rows())) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(await evalJs(rows())));
@@ -223,8 +236,8 @@ try {
 	const connName = await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"]').textContent`);
 	check("Connect card shows 'ZCode · <nickname>'", connName.includes("ZCode · Mira the Burner"));
 	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="connect"]').click()`);
-	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent?.includes('ZCode · Mira the Burner')`, "connect to finish");
-	check("T3 status shows 'ZCode · <nickname>' after connect", true);
+	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Connected'`, "connect to finish");
+	check("T3 status shows 'Connected' after connect", true);
 	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="disconnect"]').click()`);
 	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Not in T3 Code'`, "disconnect to finish");
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
@@ -263,7 +276,7 @@ try {
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] .row').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
-	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]')?.textContent`)) === "Click again to remove");
+	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]')?.textContent`)) === "Confirm remove");
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
 	await waitFor(`![...document.querySelectorAll('#acct-list .acct')].some(s => s.dataset.acct === 'acct-demo-dup')`, "the duplicate row to disappear", 15_000);
 	check("two-step remove deletes the account", true);
@@ -271,11 +284,42 @@ try {
 	await evalJs(`document.getElementById('login-start').click()`);
 	await waitFor(`!document.getElementById('login-panel').hidden && !!document.getElementById('login-url').textContent`, "sign-in to start");
 	check("sign-in shows the authorize link", (await evalJs(`document.getElementById('login-url').textContent`)).startsWith("https://chat.z.ai/api/oauth/authorize"));
+	check("default open button reads 'Open sign-in page'", (await evalJs(`document.getElementById('login-open').textContent`)) === "Open sign-in page");
+	check("private-window button reads 'Private window'", (await evalJs(`document.getElementById('login-private')?.textContent`)) === "Private window");
+	await evalJs(`document.getElementById('login-private').click()`);
+	await waitFor(`document.getElementById('login-private').textContent.startsWith('Opened in ')`, "private window to open");
+	check("private open reports the browser", true);
 	await evalJs(`document.getElementById('login-cancel').click()`);
 	await waitFor(`document.getElementById('login-msg').textContent.includes('cancelled')`, "sign-in to cancel");
 	check("sign-in cancels", true);
 
-	/* 7. console */
+	/* 7. empty state: /api/accounts with zero accounts, stubbed per navigation via the hash */
+	await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+	if (location.hash.includes("empty=1")) {
+		const realFetch = window.fetch;
+		window.fetch = (input, init) => {
+			const url = String(typeof input === "string" ? input : input?.url ?? "");
+			if (url.includes("/api/accounts")) {
+				return Promise.resolve(new Response(JSON.stringify({ accounts: [], history: {}, connect: {}, at: Date.now(), demo: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+			}
+			return realFetch(input, init);
+		};
+	}
+` });
+	// A hash-only URL change would be a same-document navigation, so go through
+	// about:blank to get a fresh document for the stub to apply to.
+	await cdp.send("Page.navigate", { url: "about:blank" });
+	await cdp.once("Page.loadEventFired");
+	const loadedEmpty = cdp.once("Page.loadEventFired");
+	await cdp.send("Page.navigate", { url: `http://127.0.0.1:${APP_PORT}/#accounts&empty=1` });
+	await loadedEmpty;
+	await waitFor(`!!document.querySelector('#acct-list .empty [data-goto="add"]')`, "the empty-state card");
+	check("empty list shows 'No accounts yet.' with an Add account button", (await evalJs(`document.querySelector('#acct-list .empty').textContent`)).includes("No accounts yet."));
+	await evalJs(`document.querySelector('#acct-list [data-goto="add"]').click()`);
+	check("empty card's Add account opens the add tab", await evalJs(`!document.getElementById('tab-add').hidden && document.getElementById('tab-accounts').hidden`));
+	check("summary strip still counts zero accounts", (await evalJs(`document.getElementById('summary').textContent`)).includes("no accounts yet"));
+
+	/* 8. console */
 	check("zero console errors", consoleErrors.length === 0, consoleErrors.join(" | ").slice(0, 400));
 
 	console.log(failures.length ? `\n${failures.length} check(s) failed:\n- ${failures.join("\n- ")}` : `\nAll ${passed} smoke checks passed.`);

@@ -37,7 +37,7 @@ function readSettings() {
 	return { json: JSON.parse(text), mtimeMs: statSync(T3_SETTINGS).mtimeMs };
 }
 
-/** Which T3 provider (if any) runs each account. Main = a ZCode bridge with no ZCODE_HOME. */
+/** Which T3 provider (if any) runs each account. Main = a ZCode bridge with no ZCODE_HOME, or one pointed at ~/.zcode. */
 export function t3Status(accounts) {
 	if (!existsSync(T3_SETTINGS)) return {};
 	let instances = {};
@@ -51,7 +51,7 @@ export function t3Status(accounts) {
 		const match = Object.entries(instances).find(([, inst]) => {
 			if (!isZcodeBridge(inst)) return false;
 			const home = envValue(inst, "ZCODE_HOME");
-			return a.isMain ? !home : norm(home) === norm(a.tree);
+			return a.isMain ? !home || norm(home) === norm(a.tree) : norm(home) === norm(a.tree);
 		});
 		out[a.key] = match
 			? { connected: true, instanceId: match[0], displayName: match[1].displayName ?? match[0], enabled: match[1].enabled !== false, ours: match[0].startsWith(ID_PREFIX) }
@@ -72,9 +72,8 @@ function writeSettings(mutate) {
 	renameSync(tmp, T3_SETTINGS);
 }
 
-/** Add (or re-enable) the provider for one account. */
+/** Add (or re-enable) the provider for one account. The main tree connects like any other, with ZCODE_HOME at ~/.zcode. */
 export function connectAccount(account, { displayName, bridge, zcodeBin }) {
-	if (account.isMain) throw new Error("The main account is your existing ZCode provider");
 	const id = instanceIdFor(account.key);
 	writeSettings((json) => {
 		json.providerInstances ??= {};

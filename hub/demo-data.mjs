@@ -1,9 +1,10 @@
 /**
  * demo-data.mjs — made-up accounts for ZCA_DEMO=1 (design and testing).
  *
- * Covers every state the window must render: main account with several
- * balances, a healthy one-time grant, a nearly used-up daily balance, a used-up
- * account, an account with no plan, a signed-out account and a duplicate.
+ * Covers every state the window must render: the ~/.zcode account with several
+ * balances (connected through T3 Code's own provider, like a real install), a
+ * healthy one-time grant, a nearly used-up daily balance, a used-up account, an
+ * account with no plan, a signed-out account and a duplicate.
  * Nothing here touches real sign-ins or T3 Code settings.
  */
 const H = 3_600_000;

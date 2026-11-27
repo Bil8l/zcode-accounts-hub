@@ -253,6 +253,7 @@ code { font-family: var(--font-mono); }
 	color: var(--fg-2);
 	font-size: var(--fs-xs);
 }
+.empty .btn-row { justify-content: center; margin-top: var(--s2); }
 .hint { color: var(--fg-2); font-size: var(--fs-xs); line-height: var(--lh); }
 
 /* 5. Summary strip -------------------------------------------------------------------- */
@@ -270,18 +271,9 @@ code { font-family: var(--font-mono); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); padding: 0 var(--s1); }
 .toolbar-field { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
 .toolbar-label { color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; }
-.toolbar-select {
-	height: 26px;
-	padding: 0 var(--s2);
-	border: 1px solid var(--line-2);
-	border-radius: var(--r-2);
-	background: var(--surface);
-	color: var(--fg);
-	font: inherit;
-	font-size: var(--fs-xs);
-	cursor: pointer;
-}
-.toolbar-select:hover { border-color: var(--fg-3); }
+/* The sort switch reuses the chart-range segmented control (section 7), one step larger. */
+.toolbar .seg { flex-wrap: wrap; }
+.toolbar .seg-btn { padding: 3px 10px; font-size: var(--fs-xs); }
 .toolbar-check { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); font-size: var(--fs-xs); cursor: pointer; user-select: none; }
 .toolbar-check:hover { color: var(--fg); }
 .toolbar-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }

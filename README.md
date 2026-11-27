@@ -14,20 +14,26 @@ A small window opens with three tabs:
 | Tab | What it does |
 |---|---|
 | Accounts | A summary of the quota left per model across every account, then one compact row per account. Expand a row (click it) for the balances with refill/expiry, a usage chart, plan end dates, the T3 Code status and the Connect / Disconnect / Remove buttons. |
-| Add account | Sign in another account (use a private/incognito window). Accounts with a plan connect to T3 Code automatically. |
+| Add account | Start a sign-in — the page opens in your default browser automatically; a private-window button is there for when that browser already has the account signed in. Accounts with a plan connect to T3 Code automatically. |
 | Connect to T3 Code | One card per account; manual setup values are collapsed under "Manual setup values". |
 
 The window closes its background server about a minute after you close it.
 
 ## How it works
 
-- Each extra account lives in its own folder `~/.zcode-accounts/<name>/.zcode`
-  (the main account stays in `~/.zcode`, owned by the ZCode desktop app).
-- T3 Code runs one ZCode provider per account; the extra ones get
+- Accounts are discovered, not registered: every folder under
+  `~/.zcode-accounts` holding a signed-in `.zcode` tree, plus `~/.zcode`
+  itself while it holds a sign-in. A fresh install starts with an empty list.
+- The `~/.zcode` account is a regular account, no special status: it can be
+  connected, disconnected and removed like any other. Removing it signs that
+  account out (credentials only — the desktop app's tree and its other data
+  stay), and it leaves the list until you sign in again.
+- T3 Code runs one ZCode provider per account, pointed at it with
   `ZCODE_HOME=<that folder>`. Switching provider in a chat moves the chat to
   that account (T3 Code hands the conversation over).
-- Subagents, skills, MCP servers and plugins are shared from the main account
-  through folder links. Removing an account never touches the originals.
+- Subagents, skills, MCP servers and plugins are shared across accounts
+  through folder links into `~/.zcode`. Removing an account never touches the
+  originals.
 - Usage history: `~/.zcode-accounts/usage-history.ndjson`.
 - Nicknames: an account can be renamed in the app (`POST /api/label`); they
   live in `~/.zcode-accounts/labels.json` (written atomically) and are used as

@@ -16,16 +16,17 @@
  *
  * Static assets: files in ./static are served at /static/<name>.
  *
- * Accounts are discovered, not registered: the main ~/.zcode plus every
- * folder under ~/.zcode-accounts that holds a signed-in .zcode tree.
- * Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample per
- * balance per refresh). The server binds 127.0.0.1 only, requires a per-run
- * token on every API call, and exits ~1 min after the window closes.
+ * Accounts are discovered, not registered: the main ~/.zcode (only while it
+ * holds a sign-in) plus every folder under ~/.zcode-accounts that holds a
+ * signed-in .zcode tree. Removing signs the main tree out; other folders are
+ * deleted. Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample
+ * per balance per refresh). The server binds 127.0.0.1 only, requires a
+ * per-run token on every API call, and exits ~1 min after the window closes.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -90,7 +91,9 @@ function builtinTable() {
 }
 
 function discoverAccounts() {
-	const list = [{ key: "main", folder: null, tree: MAIN_TREE, isMain: true }];
+	// The ~/.zcode tree is just another account — listed only while signed in.
+	const list = [];
+	if (existsSync(path.join(MAIN_TREE, "v2", "credentials.json"))) list.push({ key: "main", folder: null, tree: MAIN_TREE, isMain: true });
 	let names = [];
 	try {
 		names = readdirSync(ACCOUNTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
@@ -196,7 +199,14 @@ function startLogin() {
 		const m = flat.match(/https:\/\/chat\.z\.ai\/api\/oauth\/authorize\?\S+/);
 		if (m && !session.url) {
 			session.url = m[0];
-			session.message = "Open the link in a private/incognito window and sign in with the account you want to add.";
+			// Open it for the user once (this block runs once per session); the
+			// copy-link flow stays as the fallback when there's no handler.
+			try {
+				openDefaultBrowser();
+				session.message = "Opened the sign-in page in your browser. Sign in with the account you want to add — use the private-window button if that browser is already signed in to it.";
+			} catch {
+				session.message = "Couldn't open a browser — copy the sign-in link and sign in with the account you want to add.";
+			}
 		}
 	};
 	proc.stdout.on("data", onData);
@@ -252,11 +262,8 @@ function cleanupFolder(folder) {
 	} catch {}
 }
 
-/** Delete an account folder plus its key in Windows Credential Manager. Never follows the shared-folder links. */
-function removeAccountFiles(folder) {
-	const resolved = path.resolve(folder);
-	if (path.dirname(resolved) !== path.resolve(ACCOUNTS_ROOT)) throw new Error("refusing to remove a folder outside .zcode-accounts");
-	const credentials = path.join(resolved, ".zcode", "v2", "credentials.json");
+/** Delete the Windows Credential Manager key of one sign-in (keyed by sha256 of its credentials.json path). */
+function deleteCredentialKey(credentials) {
 	try {
 		// The sign-in is encrypted with a key stored under sha256(<credentials path>).
 		const req = createRequire(path.join(path.dirname(BRIDGE), "..", "package.json"));
@@ -265,6 +272,13 @@ function removeAccountFiles(folder) {
 	} catch {
 		/* no key stored (sign-in never finished) */
 	}
+}
+
+/** Delete an account folder plus its key in Windows Credential Manager. Never follows the shared-folder links. */
+function removeAccountFiles(folder) {
+	const resolved = path.resolve(folder);
+	if (path.dirname(resolved) !== path.resolve(ACCOUNTS_ROOT)) throw new Error("refusing to remove a folder outside .zcode-accounts");
+	deleteCredentialKey(path.join(resolved, ".zcode", "v2", "credentials.json"));
 	removeTreeNoFollow(resolved);
 }
 
@@ -300,10 +314,20 @@ async function disconnect(key) {
 
 async function removeAccount(key) {
 	const a = await findAccount(key);
-	if (a.isMain) throw new Error("The main account belongs to the ZCode app and can't be removed here");
 	disconnectAccount(a, { force: true });
-	removeAccountFiles(path.dirname(a.tree));
-	logAction(`remove      ${a.key} (${a.user?.name ?? "?"} ${a.user?.email ?? ""}) folder ${path.dirname(a.tree)}`);
+	if (a.isMain) {
+		// Signing out leaves ~/.zcode itself alone — the ZCode app's own config
+		// (skills, provider runtime, settings) lives there. Without credentials
+		// discovery stops listing the tree.
+		const credentials = path.join(MAIN_TREE, "v2", "credentials.json");
+		deleteCredentialKey(credentials);
+		try {
+			unlinkSync(credentials);
+		} catch {}
+	} else {
+		removeAccountFiles(path.dirname(a.tree));
+	}
+	logAction(`remove      ${a.key} (${a.user?.name ?? "?"} ${a.user?.email ?? ""}) ${a.isMain ? "signed out, ~/.zcode kept" : `folder ${path.dirname(a.tree)}`}`);
 	cache = null;
 }
 
@@ -323,6 +347,13 @@ function openPrivateWindow() {
 	// Argument array, no shell: the URL reaches the browser intact.
 	spawn(found[0], [found[1], login.url], { detached: true, stdio: "ignore" }).unref();
 	return path.basename(found[0], ".exe");
+}
+
+/** Open the sign-in link in whatever browser is the Windows default (rundll32, argument array — see startLogin for why no shell). */
+function openDefaultBrowser() {
+	if (login?.state !== "waiting" || !login.url) throw new Error("No sign-in link yet");
+	spawn("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url], { detached: true, stdio: "ignore" }).unref();
+	return "default browser";
 }
 
 function cancelLogin() {
@@ -365,12 +396,11 @@ function demoApi(req, res, url) {
 		return json(res, 200, { ok: true, key, name });
 	}
 	if (p === "/api/remove" && post && acct) {
-		if (acct.isMain) return json(res, 500, { error: "The main account belongs to the ZCode app and can't be removed here" });
 		demo.accounts = demo.accounts.filter((a) => a !== acct);
 		return json(res, 200, { ok: true });
 	}
 	if (p === "/api/login/start" && post) {
-		demo.login = { state: "waiting", message: "Open the link in a private/incognito window and sign in with the account you want to add.", url: DEMO_LOGIN_URL };
+		demo.login = { state: "waiting", message: "Opened the sign-in page in your browser. Sign in with the account you want to add — use the private-window button if that browser is already signed in to it.", url: DEMO_LOGIN_URL };
 		// Simulate the user finishing sign-in after 6 s.
 		setTimeout(() => {
 			if (demo.login.state !== "waiting") return;
@@ -382,7 +412,7 @@ function demoApi(req, res, url) {
 		return json(res, 200, demo.login);
 	}
 	if (p === "/api/login/status") return json(res, 200, demo.login);
-	if (p === "/api/login/open" && post) return json(res, 200, { browser: "chrome (demo — nothing opened)" });
+	if (p === "/api/login/open" && post) return json(res, 200, { browser: url.searchParams.get("mode") === "default" ? "default browser (demo — nothing opened)" : "chrome (demo — nothing opened)" });
 	if (p === "/api/login/cancel" && post) {
 		demo.login = { state: "cancelled", message: "Sign-in cancelled." };
 		return json(res, 200, demo.login);
@@ -467,7 +497,7 @@ const server = http.createServer(async (req, res) => {
 			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url } : { state: "idle" });
 		}
 		if (url.pathname === "/api/login/open" && req.method === "POST") {
-			return json(res, 200, { browser: openPrivateWindow() });
+			return json(res, 200, { browser: url.searchParams.get("mode") === "default" ? openDefaultBrowser() : openPrivateWindow() });
 		}
 		if (url.pathname === "/api/login/cancel" && req.method === "POST") {
 			cancelLogin();
