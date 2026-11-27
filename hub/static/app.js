@@ -42,7 +42,7 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
-	sort: "quota", // a key of SORTS: "quota" most % left · "runout" runs out first · "recent" recently used · "name"
+	sort: "quota", // a key of SORTS: "quota" most % left · "use" use first · "recent" recently used · "name"
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
@@ -188,13 +188,11 @@ function summaryData() {
 /* ---------- sort & filter ---------- */
 /** The account's best % left across balances (what "Ready / Low / Used up" uses). Accounts without balances rank last. */
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
-/** Least-left order with the accounts without balances still last. */
-const leastFrac = (k) => (k.frac < 0 ? Infinity : k.frac);
-/** Each sort compares precomputed keys { frac, runsOut, useRank, usedAt, name } (see sortedAccounts). */
+/** Each sort compares precomputed keys { frac, expiring, useRank, usedAt, name } (see sortedAccounts). */
 const SORTS = {
 	quota: (x, y) => y.frac - x.frac,
-	// Same rule as the "empty ~time" row hint; accounts that last until the refill follow, least left first.
-	runout: (x, y) => x.runsOut - y.runsOut || leastFrac(x) - leastFrac(y),
+	// The account to use next: most tokens that would expire unused (the "expire unused" row hint), then most % left.
+	use: (x, y) => y.expiring - x.expiring || y.frac - x.frac,
 	// In use first, then most recently used, then never used.
 	recent: (x, y) => y.useRank - x.useRank || y.usedAt - x.usedAt,
 	name: (x, y) => x.name.localeCompare(y.name),
@@ -205,7 +203,7 @@ function sortedAccounts() {
 	// Keys are computed once per account: the forecast re-reads the whole history on every call.
 	const keys = new Map(list.map((a) => [a, {
 		frac: bestFrac(a),
-		runsOut: state.sort === "runout" ? emptyAt(a) ?? Infinity : Infinity,
+		expiring: state.sort === "use" ? expiringTokens(a) : 0,
 		useRank: a.lastUsed?.inUse ? 2 : a.lastUsed ? 1 : 0,
 		usedAt: a.lastUsed?.at ?? 0,
 		name: accountName(a),
@@ -429,19 +427,43 @@ function hideCursor(el) {
 /* ---------- accounts tab: HTML per section ---------- */
 /** Burn-rate forecast for one balance, or null when there is too little data. */
 const forecastOf = (a, b) => window.zcaForecast?.forecast(state.data?.history?.[`${a.key}|${b.id}`], b) ?? null;
-/** Earliest "runs out before the refill" time (ms) among an account's balances, or null. */
-function emptyAt(a) {
-	let t = null;
+const isToday = (ms) => new Date(ms).toDateString() === new Date().toDateString();
+/** A time (ms): just the clock when it is today, else the date too. */
+const fmtWhen = (ms) => (isToday(ms) ? fmtClock(ms / 1000) : fmtDate(ms / 1000));
+/**
+ * Tokens of an account's one-time grants that would expire unused at the
+ * current pace, summed over its at-risk balances (0 when none). Running out
+ * early is fine: using a grant up before it ends is the goal. Daily plans
+ * never count, they refill every day.
+ */
+function expiringTokens(a) {
+	let sum = 0;
 	for (const b of balancesOf(a)) {
 		const f = forecastOf(a, b);
-		if (f?.beforeReset && f.runsOutAt && (t === null || f.runsOutAt < t)) t = f.runsOutAt;
+		if (f?.atRisk) sum += f.leftAtEnd;
 	}
-	return t;
+	return sum;
 }
-/** The tiny hint in the collapsed row. */
-function emptyHint(a) {
-	const t = emptyAt(a);
-	return t ? `empty ~${fmtClock(t / 1000)}` : "";
+/** The forecast sentence under one balance: [text, warn?]. */
+function forecastText(f) {
+	if (f.oneTime && f.leftAtEnd !== undefined) {
+		if (f.empty) return ["All used", false];
+		if (f.atRisk) {
+			const when = isToday(f.endsAt) ? `at ${fmtClock(f.endsAt / 1000)}` : `on ${fmtDate(f.endsAt / 1000)}`;
+			const now = f.ratePerHour > 0 ? `now ~${fmtUnits(f.ratePerHour)}/h` : "no use in the last 3 hours";
+			return [`~${fmtUnits(f.leftAtEnd)} will expire unused ${when}. Needs ~${fmtUnits(f.needPerHour)}/h to use it all, ${now}.`, true];
+		}
+		return [f.beforeReset ? `On pace: all used by ~${fmtWhen(f.runsOutAt)}` : "On pace to use it all before it expires", false];
+	}
+	if (f.empty) return ["Already empty", false];
+	if (f.beforeReset) return [`At this pace: empty around ${fmtWhen(f.runsOutAt)}`, false];
+	if (!f.oneTime) return ["Lasts until the refill", false];
+	return [f.runsOutAt ? `At this pace: empty around ${fmtWhen(f.runsOutAt)}` : "No use in the last 3 hours", false];
+}
+/** The tiny warning in the collapsed row. */
+function expiringHint(a) {
+	const t = expiringTokens(a);
+	return t ? `~${fmtUnits(t)} expire unused` : "";
 }
 
 function summaryHtml() {
@@ -475,7 +497,7 @@ function rowHtml(a) {
 	const name = accountName(a);
 	const orig = originalName(a);
 	const bodyId = `acct-body-${domId(a.key)}`;
-	const hint = accountProblem(a) ? "" : emptyHint(a);
+	const hint = accountProblem(a) ? "" : expiringHint(a);
 	return `<section class="acct${open ? " is-open" : ""}" data-acct="${esc(a.key)}">
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
 <span class="avatar${a.user?.id ? "" : " is-off"}" aria-hidden="true">${initial(name)}</span>
@@ -502,7 +524,8 @@ function balancesSection(a) {
 		const first = ofModel.get(b.model) > 1 && !seen.has(b.model) && seen.add(b.model);
 		const period = b.period === "one_time" ? "one-time" : b.period || "one-time";
 		const fc = forecastOf(a, b);
-		const forecastHtml = fc ? `<div class="bal-forecast${fc.beforeReset ? " is-low" : ""}">${esc(fc.label)}</div>` : "";
+		const [fcText, fcWarn] = fc ? forecastText(fc) : ["", false];
+		const forecastHtml = fcText ? `<div class="bal-forecast${fcWarn ? " is-low" : ""}">${esc(fcText)}</div>` : "";
 		const nth = nthOf.get(b.model) ?? 0;
 		nthOf.set(b.model, nth + 1);
 		const slot = `bal:${esc(b.model)}#${nth}`;
@@ -1081,7 +1104,7 @@ function applyHook(hook) {
 const boot = readHash();
 let stored = "accounts";
 try { stored = localStorage.getItem("tab") || "accounts"; } catch {}
-try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; } catch {}
+try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; else if (s === "runout") state.sort = "use"; } catch {} // "runout" was the old name of "use"
 try { state.hideNoPlan = localStorage.getItem("hideNoPlan") === "1"; } catch {}
 try { state.range = localStorage.getItem("chartRange") === "week" ? "week" : "day"; } catch {}
 const showSort = () => document.querySelectorAll("#sort-seg [data-sort]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sort === state.sort)));

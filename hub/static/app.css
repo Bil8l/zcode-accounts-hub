@@ -375,7 +375,7 @@ code { font-family: var(--font-mono); }
 .bal-pct small { margin-left: 2px; color: var(--fg-2); font-weight: 400; }
 .bal > .bar { margin-top: 6px; }
 .bal-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--s3); margin-top: var(--s1); color: var(--fg-2); font-size: var(--fs-xs); }
-/* Burn-rate forecast under a balance: muted; the "runs out before the refill" case warns. */
+/* Burn-rate forecast under a balance: muted; a grant behind pace warns. */
 .bal-forecast { margin-top: 2px; color: var(--fg-2); font-size: var(--fs-xs); }
 .bal-forecast.is-low { color: var(--warn-ink); }
 .note { color: var(--fg-2); font-size: var(--fs-sm); }
