@@ -169,32 +169,39 @@ try {
 
 	await navigate();
 
-	/* 1. burn-rate forecast */
-	await evalJs(`(() => { document.querySelector('[data-acct="main"] .row').click(); document.querySelector('[data-acct="acct-demo-low"] .row').click(); })()`);
+	/* 1. burn-rate forecast: warn when a grant's tokens would expire unused, never when a balance runs out */
+	await evalJs(`(() => { for (const k of ["main", "acct-demo-stock", "acct-demo-low"]) document.querySelector('[data-acct="' + k + '"] .row').click(); })()`);
 	check("forecast script loaded before app.js", await evalJs("!!window.zcaForecast"));
-	const mainTxt = await evalJs(`document.getElementById('acct-body-main').textContent`);
-	check("main balance forecasts 'Lasts until the refill'", mainTxt.includes("Lasts until the refill"));
-	const lowBody = `document.getElementById('acct-body-acct-demo-low')`;
-	const lowTxt = await evalJs(`${lowBody}.textContent`);
-	check("Mira Low GLM-5.4 forecasts 'At this pace: empty around …'", /At this pace: empty around \d{1,2}:\d{2}/.test(lowTxt));
-	check("the runs-out-early forecast is styled as low", await evalJs(`!!${lowBody}.querySelector('.bal-forecast.is-low')`));
-	const hint = await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row-hint')?.textContent ?? ""`);
-	check("collapsed row shows the 'empty ~time' hint", /^empty ~\d{1,2}:\d{2}(\s?[AP]M)?$/.test(hint), JSON.stringify(hint));
+	const forecasts = (k) => evalJs(`[...document.querySelectorAll('#acct-body-${k} .bal-forecast')].map(e => (e.classList.contains('is-low') ? "WARN " : "") + e.textContent)`);
+	const hintOf = (k) => evalJs(`document.querySelector('[data-acct="${k}"] .row-hint')?.textContent ?? ""`);
+	const mainFc = await forecasts("main");
+	check("Lev's daily balances forecast 'Lasts until the refill', no warning", mainFc.filter((t) => t === "Lasts until the refill").length === 2, JSON.stringify(mainFc));
+	check("Lev's Weekend Build (behind pace) warns: tokens left at the end, pace needed vs now",
+		mainFc.some((t) => /^WARN ~\d+(\.\d+)?M will expire unused (at|on) .+\. Needs ~3\.87M\/h to use it all, now ~1\.5M\/h\.$/.test(t)), JSON.stringify(mainFc));
+	check("Lev's collapsed row shows the '~…M expire unused' hint", /^~14\d(\.\d+)?M expire unused$/.test(await hintOf("main")), JSON.stringify(await hintOf("main")));
+	const stockFc = await forecasts("acct-demo-stock");
+	check("Stock's Weekend Build (on pace) gets a calm 'all used by' note", stockFc.length === 1 && /^On pace: all used by ~.+\d{1,2}:\d{2}/.test(stockFc[0]), JSON.stringify(stockFc));
+	check("Stock's row has no warning hint", (await hintOf("acct-demo-stock")) === "");
+	const lowFc = await forecasts("acct-demo-low");
+	check("Mira's fast daily burn still reads 'At this pace: empty around …'", lowFc.some((t) => /^At this pace: empty around \d{1,2}:\d{2}/.test(t)), JSON.stringify(lowFc));
+	check("running out early is not a warning (daily plans never warn)", !lowFc.some((t) => t.startsWith("WARN")) && (await hintOf("acct-demo-low")) === "", JSON.stringify(lowFc));
+	await evalJs(`(() => { for (const k of ["main", "acct-demo-stock", "acct-demo-low"]) document.querySelector('[data-acct="' + k + '"] .row').click(); })()`);
 
 	/* 2. sort & filter */
 	const QUOTA_ORDER = ["acct-demo-stock", "main", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	const order0 = await evalJs(rows());
-	check("default sort 'Most quota left' (stock 99.98% > main 98.4% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
+	check("default sort 'Most quota left' (stock 83.3% > main 80% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
 	check("accounts without balances sort last", order0.slice(3).every((k) => ["acct-demo-empty", "acct-demo-out", "acct-demo-dup"].includes(k)), JSON.stringify(order0.slice(3)));
 	const pressedSort = () => evalJs(`[...document.querySelectorAll('#sort-seg [aria-pressed="true"]')].map(b => b.dataset.sort)`);
 	const sortBy = async (key) => { await evalJs(`document.querySelector('#sort-seg [data-sort="${key}"]').click()`); await sleep(100); };
 	check("sort is a row of buttons, 'Most left' pressed by default", JSON.stringify(await pressedSort()) === '["quota"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
-	check("'Least left' is gone (same order as 'Runs out first' on a quiet day)", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"]')`));
-	// Runs out first: low is the only balance on pace to empty before its refill; the rest follow lowest % left, no-plan last.
-	const RUNOUT_ORDER = ["acct-demo-low", "main", "acct-demo-stock", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
-	await sortBy("runout");
-	check("runs-out-first sort puts the 'empty ~time' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(RUNOUT_ORDER), JSON.stringify(await evalJs(rows())));
-	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["runout"]', JSON.stringify(await pressedSort()));
+	check("'Least left' and 'Runs out first' are gone", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"], #sort-seg [data-sort="runout"]')`));
+	// Use first: Lev is the only account with tokens that would expire unused; the rest follow most % left, no-plan last.
+	const USE_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	await sortBy("use");
+	check("use-first sort puts the 'expire unused' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(USE_ORDER), JSON.stringify(await evalJs(rows())));
+	check("the use-first button reads 'Use first'", (await evalJs(`document.querySelector('#sort-seg [data-sort="use"]').textContent`)) === "Use first");
+	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
 	// Recently used: Lev (in use, 40 s) > Stock (in use, 2 min) > Mira (used 25 min ago) > never used, by name.
 	const RECENT_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	await sortBy("recent");
@@ -210,9 +217,12 @@ try {
 	await navigate();
 	check("sort choice remembered after reload", JSON.stringify(await pressedSort()) === '["name"]', JSON.stringify(await pressedSort()));
 	check("sorted order restored after reload", JSON.stringify(await evalJs(rows())) === JSON.stringify(NAME_ORDER), JSON.stringify(await evalJs(rows())));
-	await sortBy("runout");
+	await sortBy("use");
 	await navigate();
-	check("a new sort ('runout') is remembered after reload too", JSON.stringify(await pressedSort()) === '["runout"]', JSON.stringify(await pressedSort()));
+	check("a new sort ('use') is remembered after reload too", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	await evalJs(`localStorage.setItem("sort", "runout")`);
+	await navigate();
+	check("a saved 'runout' (the old name) opens as 'Use first'", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
 	await sortBy("quota");
 	await evalJs(`(() => { const c = document.getElementById('hide-no-plan'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
 	await sleep(100);
