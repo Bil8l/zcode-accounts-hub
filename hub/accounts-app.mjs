@@ -1,0 +1,366 @@
+/**
+ * accounts-app.mjs — "ZCode Accounts": a small local window that lists every
+ * signed-in ZCode account, shows each plan balance (left %, reset/expiry, a
+ * usage line over time), signs in new accounts, and gives copy-ready values
+ * for adding each account to T3 Code as its own provider.
+ *
+ * Run: node accounts-app.mjs            (opens the window)
+ *      node accounts-app.mjs --no-open  (server only, for testing)
+ *
+ * Accounts are discovered, not registered: the main ~/.zcode plus every
+ * folder under ~/.zcode-accounts that holds a signed-in .zcode tree.
+ * Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample per
+ * balance per refresh). The server binds 127.0.0.1 only, requires a per-run
+ * token on every API call, and exits ~1 min after the window closes.
+ */
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync } from "node:fs";
+import http from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { removeTreeNoFollow } from "./safe-remove.mjs";
+import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PORT = 47321;
+const HOME = os.homedir();
+const MAIN_TREE = path.join(HOME, ".zcode");
+const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
+const HISTORY_FILE = path.join(ACCOUNTS_ROOT, "usage-history.ndjson");
+const BRIDGE = path.join(HOME, "AppData", "Roaming", "npm", "node_modules", "zcode-acp-server", "dist", "index.js");
+const ZCODE_BIN = "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
+const KEYRING_HOOK = path.join(HERE, "..", "keyring-resolve.mjs");
+const PROBE = path.join(HERE, "balance-probe.mjs");
+const SETUP = path.join(HERE, "setup-account.mjs");
+const CACHE_MS = 30_000;
+const IDLE_EXIT_MS = 90_000;
+const HISTORY_DAYS = 8;
+const TOKEN = randomBytes(18).toString("hex");
+
+mkdirSync(ACCOUNTS_ROOT, { recursive: true });
+
+/** Newest synced provider table (the CLI needs it to sign in standalone). */
+function builtinTable() {
+	const root = path.join(MAIN_TREE, "v2", "runtime", "provider");
+	let best = null;
+	let bestRev = -1;
+	try {
+		for (const plat of readdirSync(root)) {
+			for (const ver of readdirSync(path.join(root, plat))) {
+				for (const ep of readdirSync(path.join(root, plat, ver))) {
+					const f = path.join(root, plat, ver, ep, "zcode-builtin.json");
+					if (!existsSync(f)) continue;
+					try {
+						const rev = JSON.parse(readFileSync(f, "utf8")).revision ?? -1;
+						if (rev > bestRev) {
+							bestRev = rev;
+							best = { file: f, version: ver };
+						}
+					} catch {}
+				}
+			}
+		}
+	} catch {}
+	return best;
+}
+
+function discoverAccounts() {
+	const list = [{ key: "main", folder: null, tree: MAIN_TREE, isMain: true }];
+	let names = [];
+	try {
+		names = readdirSync(ACCOUNTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+	} catch {}
+	for (const name of names.sort()) {
+		const tree = path.join(ACCOUNTS_ROOT, name, ".zcode");
+		if (existsSync(path.join(tree, "v2", "credentials.json"))) list.push({ key: name, folder: path.join(ACCOUNTS_ROOT, name), tree, isMain: false });
+	}
+	return list;
+}
+
+function probe(account) {
+	return new Promise((resolve) => {
+		const env = { ...process.env };
+		if (account.isMain) delete env.ZCODE_HOME;
+		else env.ZCODE_HOME = account.tree;
+		execFile(process.execPath, [PROBE], { env, timeout: 20_000, windowsHide: true }, (err, stdout) => {
+			try {
+				resolve(JSON.parse(stdout.trim().split("\n").pop()));
+			} catch {
+				resolve({ ok: false, user: null, error: err?.killed ? "timeout" : "probe_failed" });
+			}
+		});
+	});
+}
+
+let cache = null;
+async function readAccounts(force) {
+	if (!force && cache && Date.now() - cache.at < CACHE_MS) return cache.data;
+	const accounts = discoverAccounts();
+	const results = await Promise.all(accounts.map(probe));
+	const now = Date.now();
+	const data = accounts.map((a, i) => ({ key: a.key, isMain: a.isMain, tree: a.tree, ...results[i] }));
+	// Flag the same Z.AI user signed into more than one folder.
+	const seen = new Map();
+	for (const a of data) {
+		const id = a.user?.id;
+		if (!id) continue;
+		if (seen.has(id)) a.duplicateOf = seen.get(id);
+		else seen.set(id, a.key);
+	}
+	try {
+		const lines = data
+			.filter((a) => a.ok)
+			.flatMap((a) => a.balances.map((b) => JSON.stringify({ t: now, acct: a.key, id: b.id, rem: b.remaining, tot: b.total })))
+			.join("\n");
+		if (lines) appendFileSync(HISTORY_FILE, lines + "\n");
+	} catch {}
+	cache = { at: now, data };
+	return data;
+}
+
+function readHistory() {
+	const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
+	const out = {};
+	let text = "";
+	try {
+		text = readFileSync(HISTORY_FILE, "utf8");
+	} catch {
+		return out;
+	}
+	for (const line of text.split("\n")) {
+		if (!line) continue;
+		try {
+			const s = JSON.parse(line);
+			if (s.t < cutoff) continue;
+			const k = `${s.acct}|${s.id}`;
+			(out[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
+		} catch {}
+	}
+	return out;
+}
+
+/* ---------------- sign-in of a new account ---------------- */
+let login = null; // { proc, folder, url, state, message, output }
+
+function startLogin() {
+	if (login?.state === "waiting") return login;
+	const table = builtinTable();
+	const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+	const folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}`);
+	mkdirSync(folder, { recursive: true });
+	const env = { ...process.env, ZCODE_DATA_BASE_DIR: folder, BROWSER: "none" };
+	delete env.ZCODE_HOME;
+	if (table) {
+		env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = table.file;
+		env.ZCODE_APP_VERSION = table.version;
+	}
+	const proc = spawn(process.execPath, ["--import", "file:///" + KEYRING_HOOK.replace(/\\/g, "/"), ZCODE_BIN, "login", "zai"], {
+		env,
+		windowsHide: true,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	const session = { proc, folder, url: null, state: "waiting", message: "Starting sign-in…", output: "" };
+	login = session;
+	const onData = (chunk) => {
+		session.output += chunk.toString();
+		const flat = session.output.replace(/\r?\n(?=[^\s])/g, (m, off) => (/https?:\/\/\S*$/.test(session.output.slice(0, off)) ? "" : m));
+		const m = flat.match(/https:\/\/chat\.z\.ai\/api\/oauth\/authorize\?\S+/);
+		if (m && !session.url) {
+			session.url = m[0];
+			session.message = "Open the link in a private/incognito window and sign in with the account you want to add.";
+		}
+	};
+	proc.stdout.on("data", onData);
+	proc.stderr.on("data", onData);
+	proc.on("exit", async (code) => {
+		if (session.state !== "waiting") return;
+		if (code !== 0) {
+			session.state = "failed";
+			session.message = (session.output.match(/Error:.*$/m)?.[0] ?? "Sign-in did not complete.").slice(0, 300);
+			cleanupFolder(folder);
+			return;
+		}
+		session.message = "Signed in — preparing the account…";
+		execFile(process.execPath, [SETUP, folder], { windowsHide: true }, async () => {
+			const tree = path.join(folder, ".zcode");
+			const res = await probe({ isMain: false, tree });
+			const others = (await readAccounts(true)).filter((a) => a.tree !== tree);
+			const dup = others.find((a) => a.user?.id && a.user.id === res.user?.id);
+			if (dup) {
+				cleanupFolder(folder);
+				session.state = "duplicate";
+				session.message = `That was ${res.user.name || res.user.email}, which is already listed. Nothing was added. Use a private window signed in to a different account.`;
+			} else {
+				session.state = "done";
+				const who = `${res.user?.name || "account"}${res.user?.email ? ` (${res.user.email})` : ""}`;
+				cache = null;
+				// Automatic connect: an account with a plan goes straight into T3 Code.
+				if (res.ok && res.balances?.length) {
+					try {
+						await connect(path.basename(folder));
+						session.message = `Added ${who} and connected it to T3 Code as "ZCode · ${res.user?.name || "account"}".`;
+					} catch (e) {
+						session.message = `Added ${who}. Connecting to T3 Code failed (${e.message}) — use Connect.`;
+					}
+				} else {
+					session.message = `Added ${who}. It has no ZCode plan yet, so it wasn't connected to T3 Code.`;
+				}
+			}
+			cache = null;
+		});
+	});
+	return session;
+}
+
+function cleanupFolder(folder) {
+	// Only ever removes a folder this app just created for a sign-in that
+	// failed or duplicated an existing account.
+	if (!folder.startsWith(ACCOUNTS_ROOT + path.sep) || !path.basename(folder).startsWith("acct-")) return;
+	try {
+		removeAccountFiles(folder);
+	} catch {}
+}
+
+/** Delete an account folder plus its key in Windows Credential Manager. Never follows the shared-folder links. */
+function removeAccountFiles(folder) {
+	const resolved = path.resolve(folder);
+	if (path.dirname(resolved) !== path.resolve(ACCOUNTS_ROOT)) throw new Error("refusing to remove a folder outside .zcode-accounts");
+	const credentials = path.join(resolved, ".zcode", "v2", "credentials.json");
+	try {
+		// The sign-in is encrypted with a key stored under sha256(<credentials path>).
+		const req = createRequire(path.join(path.dirname(BRIDGE), "..", "package.json"));
+		const { Entry } = req("@napi-rs/keyring");
+		new Entry("ZCode Credential Encryption", createHash("sha256").update(credentials).digest("hex")).deletePassword();
+	} catch {
+		/* no key stored (sign-in never finished) */
+	}
+	removeTreeNoFollow(resolved);
+}
+
+function connectInfo() {
+	return { executable: "node", bridge: BRIDGE, zcodeBin: ZCODE_BIN };
+}
+
+async function findAccount(key) {
+	const a = (await readAccounts(false)).find((x) => x.key === key);
+	if (!a) throw new Error("unknown account");
+	return a;
+}
+
+async function connect(key) {
+	const a = await findAccount(key);
+	connectAccount(a, { displayName: `ZCode · ${a.user?.name || a.key}`, ...connectInfo() });
+}
+
+async function removeAccount(key) {
+	const a = await findAccount(key);
+	if (a.isMain) throw new Error("The main account belongs to the ZCode app and can't be removed here");
+	disconnectAccount(a, { force: true });
+	removeAccountFiles(path.dirname(a.tree));
+	cache = null;
+}
+
+function cancelLogin() {
+	if (login?.state === "waiting") {
+		login.state = "cancelled";
+		login.message = "Sign-in cancelled.";
+		try {
+			login.proc.kill();
+		} catch {}
+		cleanupFolder(login.folder);
+	}
+}
+
+/* ---------------- http ---------------- */
+let lastPing = Date.now();
+const json = (res, code, body) => {
+	res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+	res.end(JSON.stringify(body));
+};
+
+const server = http.createServer(async (req, res) => {
+	const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+	const hostOk = req.headers.host === `127.0.0.1:${PORT}` || req.headers.host === `localhost:${PORT}`;
+	if (!hostOk) return json(res, 403, { error: "bad host" });
+	if (url.pathname === "/") {
+		lastPing = Date.now();
+		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+		return res.end(readFileSync(path.join(HERE, "accounts-app.html"), "utf8").replace("__TOKEN__", TOKEN));
+	}
+	if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
+	if (req.headers["x-app-token"] !== TOKEN) return json(res, 403, { error: "bad token" });
+	lastPing = Date.now();
+	try {
+		if (url.pathname === "/api/accounts") {
+			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
+			const t3 = t3Status(accounts);
+			return json(res, 200, {
+				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false } })),
+				history: readHistory(),
+				connect: connectInfo(),
+				at: cache?.at ?? Date.now(),
+			});
+		}
+		const key = url.searchParams.get("key") ?? "";
+		if (url.pathname === "/api/connect" && req.method === "POST") {
+			await connect(key);
+			return json(res, 200, { ok: true });
+		}
+		if (url.pathname === "/api/disconnect" && req.method === "POST") {
+			disconnectAccount(await findAccount(key));
+			return json(res, 200, { ok: true });
+		}
+		if (url.pathname === "/api/remove" && req.method === "POST") {
+			await removeAccount(key);
+			return json(res, 200, { ok: true });
+		}
+		if (url.pathname === "/api/login/start" && req.method === "POST") {
+			const s = startLogin();
+			return json(res, 200, { state: s.state, message: s.message, url: s.url });
+		}
+		if (url.pathname === "/api/login/status") {
+			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url } : { state: "idle" });
+		}
+		if (url.pathname === "/api/login/cancel" && req.method === "POST") {
+			cancelLogin();
+			return json(res, 200, { state: login?.state ?? "idle" });
+		}
+		if (url.pathname === "/api/ping") return json(res, 200, { ok: true });
+		return json(res, 404, { error: "not found" });
+	} catch (e) {
+		return json(res, 500, { error: String(e?.message ?? e) });
+	}
+});
+
+function openWindow() {
+	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
+	const target = `http://127.0.0.1:${PORT}/`;
+	if (edge) {
+		const profile = path.join(HERE, "window-profile");
+		spawn(edge, [`--app=${target}`, "--window-size=480,820", `--user-data-dir=${profile}`, "--no-first-run"], { detached: true, stdio: "ignore" }).unref();
+	} else {
+		spawn("cmd", ["/c", "start", "", target], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+	}
+}
+
+server.on("error", (e) => {
+	if (e.code === "EADDRINUSE") {
+		// Already running: just bring up another window on it.
+		if (!process.argv.includes("--no-open")) openWindow();
+		setTimeout(() => process.exit(0), 500);
+	} else {
+		console.error(e);
+		process.exit(1);
+	}
+});
+server.listen(PORT, "127.0.0.1", () => {
+	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/`);
+	if (!process.argv.includes("--no-open")) openWindow();
+	setInterval(() => {
+		if (Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);
+	}, 15_000).unref();
+});

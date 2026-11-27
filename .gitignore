@@ -1,0 +1,7 @@
+# runtime output
+hub/logs/
+hub/window-profile/
+finalize-log.txt
+*.bak
+*.tmp
+node_modules/

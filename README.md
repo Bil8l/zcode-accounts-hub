@@ -1,0 +1,50 @@
+# ZCode Accounts Hub
+
+Tools that run several ZCode (Z.AI) accounts side by side in T3 Code, plus the
+patches that make the `zcode-acp-server` bridge work well with T3 Code.
+
+## Open the app
+
+- **Desktop:** double-click **ZCode Accounts**.
+- **Start menu:** type "ZCode Accounts".
+- **Terminal:** `node hub\accounts-app.mjs`
+
+A small window opens with three tabs:
+
+| Tab | What it does |
+|---|---|
+| Accounts | Every signed-in account: % left per model, tokens left, refill/expiry time, plan end date, a usage line over time. Connect, Disconnect and Remove buttons. |
+| Add account | Sign in another account (use a private/incognito window). Accounts with a plan connect to T3 Code automatically. |
+| Connect to T3 Code | One button per account; manual setup values are under "Manual setup values". |
+
+The window closes its background server about a minute after you close it.
+
+## How it works
+
+- Each extra account lives in its own folder `~/.zcode-accounts/<name>/.zcode`
+  (the main account stays in `~/.zcode`, owned by the ZCode desktop app).
+- T3 Code runs one ZCode provider per account; the extra ones get
+  `ZCODE_HOME=<that folder>`. Switching provider in a chat moves the chat to
+  that account (T3 Code hands the conversation over).
+- Subagents, skills, MCP servers and plugins are shared from the main account
+  through folder links. Removing an account never touches the originals.
+- Usage history: `~/.zcode-accounts/usage-history.ndjson`.
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `hub/accounts-app.mjs` + `.html` | The app (local server on 127.0.0.1:47321 + window) |
+| `hub/balance-probe.mjs` | Reads one account's identity and plan balances |
+| `hub/setup-account.mjs` | Prepares a new account folder (shared links, 1M context rules) |
+| `hub/t3-connect.mjs` | Adds/removes a provider in T3 Code's `settings.json` |
+| `hub/safe-remove.mjs` | Deletes an account folder without following links |
+| `hub/acp-smoke.mjs`, `hub/trace-proxy.mjs` | Test tools (one-prompt client, message recorder) |
+| `hub/account-status.mjs`, `hub/raw-balance.mjs` | Diagnostics |
+| `keyring-resolve.mjs` | Lets the ZCode CLI sign in outside the desktop app |
+| `patch-zcode-acp-server.mjs` | Bridge patches: context meter, newest model table (all accounts), every active plan counted |
+| `patch-t3-nightly.mjs`, `run-finalize.vbs` | T3 Code patch: ZCode subagents shown as subagents |
+| `set-model-context-window.mjs` | Writes the 1M context window into the main account's config |
+
+Re-run `node patch-zcode-acp-server.mjs` after updating `zcode-acp-server`,
+and the T3 patch after a T3 Code update.
