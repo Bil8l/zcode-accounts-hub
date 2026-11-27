@@ -7,6 +7,13 @@
  * Run: node accounts-app.mjs            (opens the window)
  *      node accounts-app.mjs --no-open  (server only, for testing)
  *
+ * Env:  ZCA_PORT=<n>   listen on another port (default 47321)
+ *       ZCA_DEMO=1     made-up accounts from demo-data.mjs; every button is
+ *                      simulated — no real sign-ins, files or T3 settings are
+ *                      touched. Use this for design work and screenshots.
+ *
+ * Static assets: files in ./static are served at /static/<name>.
+ *
  * Accounts are discovered, not registered: the main ~/.zcode plus every
  * folder under ~/.zcode-accounts that holds a signed-in .zcode tree.
  * Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample per
@@ -22,11 +29,15 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { demoState } from "./demo-data.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 47321;
+const PORT = Number(process.env.ZCA_PORT) || 47321;
+const DEMO = process.env.ZCA_DEMO === "1";
+const STATIC_DIR = path.join(HERE, "static");
+const STATIC_TYPES = { ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json" };
 const HOME = os.homedir();
 const MAIN_TREE = path.join(HOME, ".zcode");
 const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
@@ -313,6 +324,50 @@ function cancelLogin() {
 	}
 }
 
+/* ---------------- demo mode (ZCA_DEMO=1) ---------------- */
+let demo = null;
+const DEMO_LOGIN_URL = "https://chat.z.ai/api/oauth/authorize?client_id=demo&redirect_uri=https://zcode.z.ai/api/v1/oauth/cli/callback/zai&state=demo&response_type=code";
+function demoApi(req, res, url) {
+	demo ??= { ...demoState(), login: { state: "idle" } };
+	const key = url.searchParams.get("key") ?? "";
+	const acct = demo.accounts.find((a) => a.key === key);
+	const p = url.pathname;
+	const post = req.method === "POST";
+	if (p === "/api/accounts") return json(res, 200, { accounts: demo.accounts, history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
+	if (p === "/api/connect" && post && acct) {
+		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: `ZCode · ${acct.user?.name}`, enabled: true, ours: true };
+		return json(res, 200, { ok: true });
+	}
+	if (p === "/api/disconnect" && post && acct) {
+		acct.t3 = { connected: false };
+		return json(res, 200, { ok: true });
+	}
+	if (p === "/api/remove" && post && acct) {
+		if (acct.isMain) return json(res, 500, { error: "The main account belongs to the ZCode app and can't be removed here" });
+		demo.accounts = demo.accounts.filter((a) => a !== acct);
+		return json(res, 200, { ok: true });
+	}
+	if (p === "/api/login/start" && post) {
+		demo.login = { state: "waiting", message: "Open the link in a private/incognito window and sign in with the account you want to add.", url: DEMO_LOGIN_URL };
+		// Simulate the user finishing sign-in after 6 s.
+		setTimeout(() => {
+			if (demo.login.state !== "waiting") return;
+			demo.login = { state: "done", message: 'Added Demo New (new.demo@example.com) and connected it to T3 Code as "ZCode · Demo New".' };
+			const base = demoState().accounts[1];
+			demo.accounts.push({ ...base, key: `acct-demo-new-${Date.now()}`, user: { id: `u-new-${Date.now()}`, name: "Demo New", email: "new.demo@example.com" }, t3: { connected: true, instanceId: "zcodeAcct_demo_new", displayName: "ZCode · Demo New", enabled: true, ours: true } });
+		}, 6000);
+		return json(res, 200, demo.login);
+	}
+	if (p === "/api/login/status") return json(res, 200, demo.login);
+	if (p === "/api/login/open" && post) return json(res, 200, { browser: "chrome (demo — nothing opened)" });
+	if (p === "/api/login/cancel" && post) {
+		demo.login = { state: "cancelled", message: "Sign-in cancelled." };
+		return json(res, 200, demo.login);
+	}
+	if (p === "/api/ping") return json(res, 200, { ok: true });
+	return json(res, 404, { error: "not found" });
+}
+
 /* ---------------- http ---------------- */
 let lastPing = Date.now();
 const json = (res, code, body) => {
@@ -329,9 +384,16 @@ const server = http.createServer(async (req, res) => {
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
 		return res.end(readFileSync(path.join(HERE, "accounts-app.html"), "utf8").replace("__TOKEN__", TOKEN));
 	}
+	if (url.pathname.startsWith("/static/")) {
+		const file = path.join(STATIC_DIR, path.normalize(decodeURIComponent(url.pathname.slice(8))));
+		if (!file.startsWith(STATIC_DIR + path.sep) || !existsSync(file)) return json(res, 404, { error: "not found" });
+		res.writeHead(200, { "Content-Type": STATIC_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream", "Cache-Control": "no-store" });
+		return res.end(readFileSync(file));
+	}
 	if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
 	if (req.headers["x-app-token"] !== TOKEN) return json(res, 403, { error: "bad token" });
 	lastPing = Date.now();
+	if (DEMO) return demoApi(req, res, url);
 	try {
 		if (url.pathname === "/api/accounts") {
 			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
@@ -413,8 +475,8 @@ server.on("error", (e) => {
 	}
 });
 server.listen(PORT, "127.0.0.1", () => {
-	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/`);
-	sweepAbandonedSignIns();
+	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
+	if (!DEMO) sweepAbandonedSignIns();
 	if (!process.argv.includes("--no-open")) openWindow();
 	setInterval(() => {
 		if (Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);

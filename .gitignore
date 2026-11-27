@@ -5,3 +5,4 @@ finalize-log.txt
 *.bak
 *.tmp
 node_modules/
+hub/.screens/
