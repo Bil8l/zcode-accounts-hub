@@ -13,9 +13,9 @@ A small window opens with three tabs:
 
 | Tab | What it does |
 |---|---|
-| Accounts | Every signed-in account: % left per model, tokens left, refill/expiry time, plan end date, a usage line over time. Connect, Disconnect and Remove buttons. |
+| Accounts | A summary of the quota left per model across every account, then one compact row per account. Expand a row (click it) for the balances with refill/expiry, a usage chart, plan end dates, the T3 Code status and the Connect / Disconnect / Remove buttons. |
 | Add account | Sign in another account (use a private/incognito window). Accounts with a plan connect to T3 Code automatically. |
-| Connect to T3 Code | One button per account; manual setup values are under "Manual setup values". |
+| Connect to T3 Code | One card per account; manual setup values are collapsed under "Manual setup values". |
 
 The window closes its background server about a minute after you close it.
 
@@ -38,6 +38,7 @@ The window closes its background server about a minute after you close it.
 | Path | Purpose |
 |---|---|
 | `hub/accounts-app.mjs` + `.html` | The app (local server on 127.0.0.1:47321 + window) |
+| `hub/static/app.css`, `hub/static/app.js` | The window's styles and UI logic, served at `/static/...` (the server injects the API token into the HTML) |
 | `hub/balance-probe.mjs` | Reads one account's identity and plan balances |
 | `hub/setup-account.mjs` | Prepares a new account folder (shared links, 1M context rules) |
 | `hub/t3-connect.mjs` | Adds/removes a provider in T3 Code's `settings.json` |
@@ -45,6 +46,7 @@ The window closes its background server about a minute after you close it.
 | `hub/static/forecast.js` | Burn-rate forecast math for one balance (shared by the app's front end and the tests) |
 | `hub/tools/test-forecast.mjs` | Quick assertions for the forecast math (`node hub/tools/test-forecast.mjs`) |
 | `hub/safe-remove.mjs` | Deletes an account folder without following links |
+| `hub/screenshot.mjs` | Renders the app in demo mode and saves a PNG of every tab in dark and light (`node hub/screenshot.mjs <outDir> [--expand] [--login]`) |
 | `hub/acp-smoke.mjs`, `hub/trace-proxy.mjs` | Test tools (one-prompt client, message recorder) |
 | `hub/account-status.mjs`, `hub/raw-balance.mjs` | Diagnostics |
 | `keyring-resolve.mjs` | Lets the ZCode CLI sign in outside the desktop app |

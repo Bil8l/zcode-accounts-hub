@@ -1,6 +1,7 @@
 # runtime output
 hub/logs/
 hub/window-profile/
+.scratch/
 finalize-log.txt
 *.bak
 *.tmp
