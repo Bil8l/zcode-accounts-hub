@@ -7,6 +7,7 @@
 <link rel="icon" href="/static/icon.svg">
 <script>window.ZCA_TOKEN = "__TOKEN__";</script>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/motion.css">
 </head>
 <body>
 <header class="topbar">
@@ -25,6 +26,7 @@
 	</nav>
 </header>
 
+<div id="panels">
 <main id="tab-accounts" class="panel" role="tabpanel" aria-labelledby="tab-btn-accounts">
 	<section class="summary" id="summary" aria-label="All accounts"></section>
 	<div class="toolbar" id="acct-toolbar">
@@ -74,8 +76,10 @@
 	<p class="hint">Accounts with a plan connect when added; otherwise press <b>Connect to T3 Code</b>. T3 Code lists each one as “ZCode · name” in its model menu — picking that provider in a chat moves the chat to that account.</p>
 	<div class="acct-list" id="connect-list"></div>
 </main>
+</div>
 
 <script src="/static/forecast.js"></script>
+<script src="/static/motion.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

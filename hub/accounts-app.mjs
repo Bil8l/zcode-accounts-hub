@@ -369,6 +369,24 @@ function cancelLogin() {
 
 /* ---------------- demo mode (ZCA_DEMO=1) ---------------- */
 let demo = null;
+/** Demo only: a manual refresh burns ~1% of every balance (and appends a
+ * history reading), so the app's number/bars animations have a real change to
+ * animate. Automatic refreshes leave the data untouched. */
+function demoBurn() {
+	const now = Date.now();
+	for (const a of demo.accounts) {
+		for (const b of a.balances ?? []) {
+			if (b.total <= 0 || b.remaining <= 0) continue;
+			b.remaining = Math.max(0, b.remaining - Math.max(1, Math.round(b.total * 0.01)));
+			b.used = b.total - b.remaining;
+			const pts = demo.history[`${a.key}|${b.id}`];
+			if (pts) {
+				pts.push([now, b.total ? Math.max(0, Math.min(1, b.remaining / b.total)) : 0]);
+				if (pts.length > 1500) pts.splice(0, pts.length - 1500);
+			}
+		}
+	}
+}
 const DEMO_LOGIN_URL = "https://chat.z.ai/api/oauth/authorize?client_id=demo&redirect_uri=https://zcode.z.ai/api/v1/oauth/cli/callback/zai&state=demo&response_type=code";
 function demoApi(req, res, url) {
 	demo ??= { ...demoState(), login: { state: "idle" }, labels: {} }; // nicknames stay in memory here
@@ -376,7 +394,10 @@ function demoApi(req, res, url) {
 	const acct = demo.accounts.find((a) => a.key === key);
 	const p = url.pathname;
 	const post = req.method === "POST";
-	if (p === "/api/accounts") return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
+	if (p === "/api/accounts") {
+		if (url.searchParams.get("refresh") === "1") demoBurn(); // a manual refresh uses some quota, so figures change
+		return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
+	}
 	if (p === "/api/connect" && post && acct) {
 		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: providerName(acct), enabled: true, ours: true };
 		return json(res, 200, { ok: true });
