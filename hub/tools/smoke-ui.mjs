@@ -130,6 +130,23 @@ try {
 			await sleep(150);
 		}
 	}
+	/**
+	 * Whether the page is drawing frames. Windows can mark the invisible headless window as covered
+	 * (visibilityState "hidden"), which freezes CSS transitions and animations, so an animated size
+	 * or position never settles then. That made the old pixel waits flaky.
+	 */
+	const drawing = () => evalJs(`document.visibilityState === "visible"`);
+	/** Poll an animated pixel value until ok(value). Returns null if the page stops drawing: the caller then checks state only. */
+	async function settledValue(expression, ok, timeoutMs = 2500) {
+		const t0 = Date.now();
+		for (;;) {
+			if (!(await drawing())) return null;
+			const v = await evalJs(expression);
+			if (ok(v) || Date.now() - t0 > timeoutMs) return v;
+			await sleep(100);
+		}
+	}
+	const notDrawing = "page not drawing frames: state checked, pixels skipped";
 	async function navigate() {
 		// The old page satisfies "readyState complete", so gate on the new page's load event.
 		// Navigating to the very same URL (hash included) is same-document, so reload instead.
@@ -288,17 +305,18 @@ try {
 	/* 6. existing flows */
 	// Fresh 60 s auto-refresh window: the reload below re-arms the countdown so
 	// it can't re-render rows in the middle of this section's checks.
-	await navigate();
-	// main may still be open from the chart tests — collapse it first so the cycle below starts closed
-	await evalJs(`(() => { const r = document.querySelector('[data-acct="main"] .row'); if (r.getAttribute('aria-expanded') === 'true') r.click(); })()`);
-	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height < 1`, "main to start closed", 2000).catch(() => {});
-	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height > 40`, "main to expand", 2500);
-	const open1 = await evalJs(`document.getElementById('acct-body-main').getBoundingClientRect().height`);
-	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height < 1
-		&& !document.getElementById('acct-body-main').classList.contains('zca-open')`, "main to collapse", 2500);
-	check("expand/collapse still works (grid-rows height)", open1 > 40, `${open1}`);
+	await navigate(); // rows start closed after a reload
+	// Wait on the row's state, then measure the height only while the page draws frames: Windows can
+	// mark the invisible headless window as covered, which freezes CSS transitions (the old flaky wait).
+	const mainRow = `document.querySelector('[data-acct="main"] .row')`;
+	const mainBody = `document.getElementById('acct-body-main')`;
+	await evalJs(`${mainRow}.click()`);
+	await waitFor(`${mainBody}.classList.contains('zca-open') && ${mainRow}.getAttribute('aria-expanded') === 'true'
+		&& ${mainBody}.querySelector('.body-pad').children.length > 0`, "main to open", 2500);
+	const open1 = await settledValue(`${mainBody}.getBoundingClientRect().height`, (h) => h > 40);
+	await evalJs(`${mainRow}.click()`);
+	await waitFor(`!${mainBody}.classList.contains('zca-open') && ${mainRow}.getAttribute('aria-expanded') === 'false'`, "main to close", 2500);
+	check("expand/collapse still works (grid-rows height)", open1 === null || open1 > 40, open1 === null ? notDrawing : `${open1}`);
 	await evalJs(`document.getElementById('tab-btn-connect').click()`);
 	await evalJs(`[...document.querySelectorAll('#connect-list details')].forEach(d => d.open = true)`);
 	await evalJs(`document.querySelector('#connect-list [data-copy]').click()`);
@@ -349,13 +367,12 @@ try {
 
 	// The sliding indicator must end up under the active tab.
 	await evalJs(`document.getElementById('tab-btn-add').click()`);
-	await sleep(300); // 200 ms slide + settle
-	const indOff = await evalJs(`(() => {
+	const indOff = await settledValue(`(() => {
 		const i = document.querySelector('.zca-tab-indicator').getBoundingClientRect();
 		const t = document.querySelector('[aria-selected="true"]').getBoundingClientRect();
 		return [Math.abs(i.left - t.left), Math.abs(i.width - t.width)];
-	})()`);
-	check("tab indicator ends under the active tab", indOff[0] < 2 && indOff[1] < 2, JSON.stringify(indOff));
+	})()`, (o) => o[0] < 2 && o[1] < 2, 1500); // 200 ms slide
+	check("tab indicator ends under the active tab", indOff === null || (indOff[0] < 2 && indOff[1] < 2), indOff === null ? notDrawing : JSON.stringify(indOff));
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await sleep(300);
 
@@ -371,8 +388,9 @@ try {
 	}).join('|')`);
 	check("reduced motion: rows never translated on load", stagR.split("|").every((v) => Number(v) < 0.5), stagR);
 	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	await waitFor(`document.querySelector('[data-acct="main"] .body').getBoundingClientRect().height > 40`, "reduced expand to open", 2500);
-	check("reduced motion: expand still opens, without movement", true);
+	await waitFor(`document.getElementById('acct-body-main').classList.contains('zca-open')`, "reduced expand to open", 2500);
+	const openR = await settledValue(`document.getElementById('acct-body-main').getBoundingClientRect().height`, (h) => h > 40);
+	check("reduced motion: expand still opens, without movement", openR === null || openR > 40, openR === null ? notDrawing : `${openR}`);
 	await evalJs(`document.getElementById('tab-btn-connect').click()`);
 	await sleep(200);
 	const indR = await evalJs(`(() => {
