@@ -29,6 +29,9 @@ The window closes its background server about a minute after you close it.
 - Subagents, skills, MCP servers and plugins are shared from the main account
   through folder links. Removing an account never touches the originals.
 - Usage history: `~/.zcode-accounts/usage-history.ndjson`.
+- Nicknames: an account can be renamed in the app (`POST /api/label`); they
+  live in `~/.zcode-accounts/labels.json` (written atomically) and are used as
+  the T3 provider name when that account is connected (`ZCode · <nickname>`).
 
 ## Files
 
@@ -38,6 +41,9 @@ The window closes its background server about a minute after you close it.
 | `hub/balance-probe.mjs` | Reads one account's identity and plan balances |
 | `hub/setup-account.mjs` | Prepares a new account folder (shared links, 1M context rules) |
 | `hub/t3-connect.mjs` | Adds/removes a provider in T3 Code's `settings.json` |
+| `hub/labels.mjs` | Account nicknames in `~/.zcode-accounts/labels.json` (atomic temp-file + rename writes) |
+| `hub/static/forecast.js` | Burn-rate forecast math for one balance (shared by the app's front end and the tests) |
+| `hub/tools/test-forecast.mjs` | Quick assertions for the forecast math (`node hub/tools/test-forecast.mjs`) |
 | `hub/safe-remove.mjs` | Deletes an account folder without following links |
 | `hub/acp-smoke.mjs`, `hub/trace-proxy.mjs` | Test tools (one-prompt client, message recorder) |
 | `hub/account-status.mjs`, `hub/raw-balance.mjs` | Diagnostics |
