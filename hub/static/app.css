@@ -163,6 +163,9 @@ code { font-family: var(--font-mono); }
 .btn.is-done { color: var(--ok-ink); border-color: var(--ok); }
 .btn-row { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .spacer { flex: 1; }
+/* Reserved spinner→check slot (motion.js) inside a text button: keep a gap
+   between the always-present icon and the label so no state reflows. */
+.btn > .zca-btn-ic:not(:last-child) { margin-right: 6px; }
 
 .tag {
 	display: inline-flex;
@@ -215,9 +218,11 @@ code { font-family: var(--font-mono); }
 .avatar.is-off { border-style: dashed; color: var(--fg-3); }
 .avatar-lg { width: 32px; height: 32px; margin-top: 0; font-size: var(--fs-md); }
 
-/* Quota bar. --x is the fraction left (0–1); #3 can transition the transform. */
+/* Quota bar. The fill is driven by zcaMotion.setBar: transform: scaleX()
+   from the old to the new fraction (#3) — one mechanism, no --x custom
+   property. It starts empty and the first animate pass fills it. */
 .bar { position: relative; height: 6px; border-radius: var(--r-full); background: var(--track); overflow: hidden; }
-.bar > i { position: absolute; inset: 0; border-radius: inherit; background: var(--c); transform: scaleX(var(--x)); transform-origin: left center; }
+.bar > i { position: absolute; inset: 0; border-radius: inherit; background: var(--c); transform: scaleX(0); transform-origin: left center; }
 
 /* 4. Top bar -------------------------------------------------------------------------- */
 .topbar { position: sticky; top: 0; z-index: 2; padding: var(--s3) var(--s4) 0; background: var(--bg); }
@@ -241,7 +246,9 @@ code { font-family: var(--font-mono); }
 	cursor: pointer;
 }
 .tab:hover { color: var(--fg); }
-.tab[aria-selected="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+/* The active-tab underline is the sliding indicator motion.js places under the
+   tablist (#3); the border only reserves the 2 px so nothing reflows. */
+.tab[aria-selected="true"] { color: var(--fg); font-weight: 600; }
 
 .panel { display: grid; align-content: start; gap: var(--s2); padding: var(--s3) var(--s4) var(--s6); }
 .card { min-width: 0; padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
@@ -313,6 +320,7 @@ code { font-family: var(--font-mono); }
 .row-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chev { display: grid; place-items: center; width: 16px; height: 20px; color: var(--fg-3); }
+.chev svg { transition: transform var(--m-base) var(--m-ease-out); }
 .is-open .chev { color: var(--fg-2); }
 .is-open .chev svg { transform: rotate(180deg); }
 .bars { grid-column: 1 / -1; display: grid; min-width: 0; }
@@ -322,9 +330,18 @@ code { font-family: var(--font-mono); }
 .mini-val { font-size: var(--fs-xs); text-align: right; white-space: nowrap; }
 .row-hint { flex: none; color: var(--warn-ink); font-size: var(--fs-2xs); font-weight: 500; white-space: nowrap; }
 .row-note { grid-column: 1 / -1; height: 18px; color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* First-load stagger: app.js adds this right before zcaMotion.stagger and
+   removes it once the rise settles, so rows never stay invisible. */
+.m-enter { opacity: 0; }
 
 /* 7. Row details ---------------------------------------------------------------------- */
-.body { min-width: 0; padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); }
+/* Height is animated with the grid-rows technique (#3): .body is the
+   .zca-expand wrapper (0fr/1fr), .body-in is the clipped child (motion.css
+   fades its opacity with the rows), and .body-pad carries the padding and
+   the separator so the collapsed row leaves nothing visible behind. */
+.body { min-width: 0; }
+.body-in { min-width: 0; }
+.body-pad { min-width: 0; padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); }
 .sec + .sec { margin-top: var(--s4); }
 .sec-title { margin-bottom: var(--s2); }
 .sec-title:only-child { margin-bottom: 0; }
