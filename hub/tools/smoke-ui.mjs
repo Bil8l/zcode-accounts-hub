@@ -166,14 +166,20 @@ try {
 	const pressedSort = () => evalJs(`[...document.querySelectorAll('#sort-seg [aria-pressed="true"]')].map(b => b.dataset.sort)`);
 	const sortBy = async (key) => { await evalJs(`document.querySelector('#sort-seg [data-sort="${key}"]').click()`); await sleep(100); };
 	check("sort is a row of buttons, 'Most left' pressed by default", JSON.stringify(await pressedSort()) === '["quota"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
-	// Least left: low 8% < main 98.4% < stock 99.98%; accounts without balances still last (by name).
-	const LEAST_ORDER = ["acct-demo-low", "main", "acct-demo-stock", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
-	await sortBy("least");
-	check("least-left sort, no-plan accounts still last", JSON.stringify(await evalJs(rows())) === JSON.stringify(LEAST_ORDER), JSON.stringify(await evalJs(rows())));
-	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["least"]', JSON.stringify(await pressedSort()));
-	// Runs out first: low is the only balance on pace to empty before its refill; the rest follow least-left.
+	check("'Least left' is gone (same order as 'Runs out first' on a quiet day)", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"]')`));
+	// Runs out first: low is the only balance on pace to empty before its refill; the rest follow lowest % left, no-plan last.
+	const RUNOUT_ORDER = ["acct-demo-low", "main", "acct-demo-stock", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	await sortBy("runout");
-	check("runs-out-first sort puts the 'empty ~time' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(LEAST_ORDER), JSON.stringify(await evalJs(rows())));
+	check("runs-out-first sort puts the 'empty ~time' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(RUNOUT_ORDER), JSON.stringify(await evalJs(rows())));
+	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["runout"]', JSON.stringify(await pressedSort()));
+	// Recently used: Lev (in use, 40 s) > Stock (in use, 2 min) > Mira (used 25 min ago) > never used, by name.
+	const RECENT_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	await sortBy("recent");
+	check("recently-used sort: in use first, then by last use", JSON.stringify(await evalJs(rows())) === JSON.stringify(RECENT_ORDER), JSON.stringify(await evalJs(rows())));
+	const usedText = (k) => evalJs(`document.querySelector('[data-acct="${k}"] .row-name')?.textContent ?? ""`);
+	check("accounts in use show an 'In use' tag", (await evalJs(`[...document.querySelectorAll('#acct-list .tag-live')].map(t => t.closest('.acct').dataset.acct).sort().join()`)) === "acct-demo-stock,main");
+	check("other used accounts show 'used … ago'", /used 2\d min ago$/.test(await usedText("acct-demo-low")), JSON.stringify(await usedText("acct-demo-low")));
+	check("never-used accounts show neither", !/In use|used /.test(await usedText("acct-demo-empty")));
 	await sortBy("name");
 	const NAME_ORDER = ["acct-demo-out", "main", "acct-demo-low", "acct-demo-empty", "acct-demo-dup", "acct-demo-stock"];
 	const order1 = await evalJs(rows());

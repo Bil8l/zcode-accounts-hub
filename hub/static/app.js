@@ -19,6 +19,7 @@
  *   #accounts&expand=all        start with every row expanded
  *   #accounts&expand=<key,key>  …only those rows
  *   #accounts&range=week|day    chart range without touching localStorage
+ *   #accounts&sort=recent       sort without touching localStorage (any SORTS key)
  *   #add&login=1                start a sign-in on load (demo mode only)
  */
 (() => {
@@ -36,7 +37,7 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
-	sort: "quota", // a key of SORTS: "quota" most % left · "least" least % left · "runout" runs out first · "name"
+	sort: "quota", // a key of SORTS: "quota" most % left · "runout" runs out first · "recent" recently used · "name"
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
@@ -65,6 +66,19 @@ const planLabel = (s) => String(s ?? "").replace(/^zcode\s+/i, "").replace(/\b\w
 const pct = (f) => (f > 0 && f < 0.005 ? "<1%" : `${Math.round(f * 100)}%`);
 const pct1 = (f) => `${Math.round(f * 1000) / 10}%`;
 const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? "just now" : `${Math.round(s / 60)} min ago`; };
+/** "used 4 min ago", "used 3 h ago", "used 2 days ago"; "~" when the reading gap makes the time rough. */
+function usedAgo(u) {
+	const m = Math.max(0, Math.round((Date.now() - u.at) / 60_000));
+	const span = m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+	return `used ${u.approx && m >= 1 ? "~" : ""}${span}`;
+}
+/** The "In use" tag or the muted "used … ago" after the name; nothing for an account never seen in use. */
+function usedHtml(a) {
+	const u = a.lastUsed;
+	if (!u) return "";
+	if (u.inUse) return `<span class="tag tag-live" title="Its quota went down in the last 5 minutes">In use</span>`;
+	return `<span class="row-used" title="${esc(fmtDate(u.at / 1000))}">${usedAgo(u)}</span>`;
+}
 /** Share of a balance that is left, 0–1. Without a total anything left counts as full. */
 const frac = (b) => (b.total > 0 ? Math.max(0, Math.min(1, b.remaining / b.total)) : b.remaining > 0 ? 1 : 0);
 /** ok / warn / bad: the only colors that carry a meaning. */
@@ -166,19 +180,26 @@ function summaryData() {
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
 /** Least-left order with the accounts without balances still last. */
 const leastFrac = (k) => (k.frac < 0 ? Infinity : k.frac);
-/** Each sort compares precomputed keys { frac, runsOut, name } (see sortedAccounts). */
+/** Each sort compares precomputed keys { frac, runsOut, useRank, usedAt, name } (see sortedAccounts). */
 const SORTS = {
 	quota: (x, y) => y.frac - x.frac,
-	least: (x, y) => leastFrac(x) - leastFrac(y),
 	// Same rule as the "empty ~time" row hint; accounts that last until the refill follow, least left first.
 	runout: (x, y) => x.runsOut - y.runsOut || leastFrac(x) - leastFrac(y),
+	// In use first, then most recently used, then never used.
+	recent: (x, y) => y.useRank - x.useRank || y.usedAt - x.usedAt,
 	name: (x, y) => x.name.localeCompare(y.name),
 };
 /** The accounts tab list, sorted per the toolbar; ties always break by name. */
 function sortedAccounts() {
 	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
 	// Keys are computed once per account: the forecast re-reads the whole history on every call.
-	const keys = new Map(list.map((a) => [a, { frac: bestFrac(a), runsOut: state.sort === "runout" ? emptyAt(a) ?? Infinity : Infinity, name: accountName(a) }]));
+	const keys = new Map(list.map((a) => [a, {
+		frac: bestFrac(a),
+		runsOut: state.sort === "runout" ? emptyAt(a) ?? Infinity : Infinity,
+		useRank: a.lastUsed?.inUse ? 2 : a.lastUsed ? 1 : 0,
+		usedAt: a.lastUsed?.at ?? 0,
+		name: accountName(a),
+	}]));
 	const by = SORTS[state.sort] ?? SORTS.quota;
 	return list.sort((x, y) => by(keys.get(x), keys.get(y)) || keys.get(x).name.localeCompare(keys.get(y).name) || x.key.localeCompare(y.key));
 }
@@ -445,7 +466,7 @@ function rowHtml(a) {
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
 <span class="avatar${a.user?.id ? "" : " is-off"}" aria-hidden="true">${initial(name)}</span>
 <span class="row-main">
-<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span></span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
+<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${usedHtml(a)}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
 ${barsHtml(a)}
 </span>
 <span class="chev" aria-hidden="true">${ICON_CHEV}</span>
@@ -864,6 +885,7 @@ function applyHook(hook) {
 	if (!state.data) return;
 	let rerender = false;
 	if (hook.range === "week" || hook.range === "day") { state.range = hook.range; rerender = true; } // never stored
+	if (Object.hasOwn(SORTS, hook.sort ?? "")) { state.sort = hook.sort; showSort(); rerender = true; } // never stored
 	if (hook.expand) {
 		const keys = new Set(state.data.accounts.map((a) => a.key));
 		state.expanded = new Set((hook.expand === "all" ? [...keys] : hook.expand.split(",")).filter((k) => keys.has(k)));

@@ -304,6 +304,10 @@ code { font-family: var(--font-mono); }
 .row-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 20px; }
 .row-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Last use after the name: the name gives way first, these never shrink. */
+.row-name > .tag-live, .row-name > .row-used { flex: none; }
+.tag-live { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.row-used { color: var(--fg-3); font-size: var(--fs-2xs); font-weight: 400; }
 .chev { display: grid; place-items: center; width: 16px; height: 20px; color: var(--fg-3); }
 .is-open .chev { color: var(--fg-2); }
 .is-open .chev svg { transform: rotate(180deg); }

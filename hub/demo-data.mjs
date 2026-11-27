@@ -154,5 +154,13 @@ export function demoState(now = Date.now()) {
 			history[`${a.key}|${b.id}`] = pts;
 		}
 	}
+	// Last use (what usage.mjs reads from raw token counts on a real install):
+	// Lev and Stock are in use right now, Mira was used 25 min ago, the rest never.
+	const used = {
+		main: { at: now - 40_000, approx: false, inUse: true },
+		"acct-demo-stock": { at: now - 2 * 60_000, approx: false, inUse: true },
+		"acct-demo-low": { at: now - 25 * 60_000, approx: false, inUse: false },
+	};
+	for (const a of accounts) a.lastUsed = used[a.key] ?? null;
 	return { accounts, history };
 }

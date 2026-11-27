@@ -36,6 +36,7 @@ import { demoState } from "./demo-data.mjs";
 import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
+import { lastUsed } from "./usage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ZCA_PORT) || 47321;
@@ -146,14 +147,16 @@ async function readAccounts(force) {
 	return data;
 }
 
+/** { history: fraction left per balance for the charts, used: last use per account (usage.mjs) }. */
 function readHistory() {
 	const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
-	const out = {};
+	const history = {};
+	const raw = {};
 	let text = "";
 	try {
 		text = readFileSync(HISTORY_FILE, "utf8");
 	} catch {
-		return out;
+		return { history, used: {} };
 	}
 	for (const line of text.split("\n")) {
 		if (!line) continue;
@@ -161,10 +164,11 @@ function readHistory() {
 			const s = JSON.parse(line);
 			if (s.t < cutoff) continue;
 			const k = `${s.acct}|${s.id}`;
-			(out[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
+			(history[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
+			(raw[k] ??= []).push([s.t, s.rem]);
 		} catch {}
 	}
-	return out;
+	return { history, used: lastUsed(raw) };
 }
 
 /* ---------------- sign-in of a new account ---------------- */
@@ -564,9 +568,10 @@ const server = http.createServer(async (req, res) => {
 			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
 			const t3 = t3Status(accounts);
 			const labels = readLabels();
+			const { history, used } = readHistory();
 			return json(res, 200, {
-				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null })),
-				history: readHistory(),
+				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: used[a.key] ?? null })),
+				history,
 				connect: connectInfo(),
 				at: cache?.at ?? Date.now(),
 			});
