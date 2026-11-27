@@ -280,8 +280,11 @@ try {
 	/* 5. settings (gear button; the countdown is gone) */
 	check("no refresh countdown on the main page", await evalJs(`!document.getElementById('countdown') && !/next refresh/.test(document.querySelector('.topbar').textContent)`));
 	await evalJs(`document.getElementById('settings-btn').click()`);
-	check("gear opens Settings and shows as pressed", await evalJs(`!document.getElementById('tab-settings').hidden && document.getElementById('tab-accounts').hidden && document.getElementById('settings-btn').getAttribute('aria-pressed') === 'true'`));
+	// Settings cross-fades in like a tab, so the old panel is gone only once its fade ends.
+	await waitFor(`!document.getElementById('tab-settings').hidden && document.getElementById('tab-accounts').hidden`, "Settings to replace the Accounts panel");
+	check("gear opens Settings and shows as pressed", await evalJs(`document.getElementById('settings-btn').getAttribute('aria-pressed') === 'true'`));
 	check("no tab reads as selected while Settings is open", await evalJs(`![...document.querySelectorAll('.tab')].some(t => t.getAttribute('aria-selected') === 'true')`));
+	check("the tab underline hides while Settings is open", await evalJs(`getComputedStyle(document.querySelector('.zca-tab-indicator')).opacity === '0'`));
 	const pressedSet = (k) => evalJs(`[...document.querySelectorAll('#settings-form [data-set="${k}"][aria-pressed="true"]')].map(b => b.dataset.val).join()`);
 	check("defaults: keep in tray, refresh every 1 min, Low below 20%", (await pressedSet("closeToTray")) === "true" && (await pressedSet("refreshSec")) === "60" && (await pressedSet("lowPct")) === "20", [await pressedSet("closeToTray"), await pressedSet("refreshSec"), await pressedSet("lowPct")].join(" / "));
 	check("defaults: Start with Windows off, Connect new accounts on", await evalJs(`!document.querySelector('[data-set="startWithWindows"]').checked && document.querySelector('[data-set="autoConnect"]').checked`));
@@ -300,7 +303,9 @@ try {
 	await evalJs(`document.querySelector('#settings-form [data-set="autoConnect"]').click()`);
 	await waitFor(`document.querySelector('[data-set="autoConnect"]').checked`, "autoConnect back on");
 	await evalJs(`document.getElementById('settings-btn').click()`);
-	check("gear again goes back to the last tab", await evalJs(`!document.getElementById('tab-accounts').hidden && document.getElementById('settings-btn').getAttribute('aria-pressed') === 'false'`));
+	await waitFor(`!document.getElementById('tab-accounts').hidden && document.getElementById('tab-settings').hidden`, "the Accounts panel to come back");
+	check("gear again goes back to the last tab", await evalJs(`document.getElementById('settings-btn').getAttribute('aria-pressed') === 'false' && document.getElementById('tab-btn-accounts').getAttribute('aria-selected') === 'true'`));
+	check("the tab underline is back under Accounts", await evalJs(`getComputedStyle(document.querySelector('.zca-tab-indicator')).opacity !== '0'`));
 	await evalJs(`document.getElementById('refresh').click()`);
 	await waitFor(`!document.getElementById('refresh').disabled`, "manual refresh to finish", 15_000);
 	check("manual refresh still works", true);

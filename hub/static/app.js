@@ -915,34 +915,15 @@ let lastTab = "accounts"; // where the gear button goes back to
 const motionTabs = zcaMotion.tabs(document.querySelector(".tabs"), { panels: $("panels") });
 function showTab(name, animate = true) {
 	if (name === "settings") {
-		// Park motion's tab state on Accounts before deselecting everything: its
-		// tablist observer re-selects the first tab whenever none is selected,
-		// and that is only a no-op while Accounts is the internal selection.
-		motionTabs.select($("tab-btn-accounts"), false);
+		// Settings has no tab (the gear opens it): motion shows it with the same
+		// cross-fade, selects no tab and hides the indicator.
+		motionTabs.open($("tab-settings"), animate);
+	} else {
+		motionTabs.select($("tab-btn-" + name), animate); // slides the indicator, cross-fades the panels
 	}
 	for (const b of document.querySelectorAll(".tab")) {
-		const on = b.dataset.tab === name;
-		b.setAttribute("aria-selected", String(on));
 		// With Settings open no tab is selected; the first stays reachable by keyboard.
-		b.tabIndex = on || (name === "settings" && b.dataset.tab === "accounts") ? 0 : -1;
-	}
-	if (name === "settings") {
-		// Settings is no tab (the gear opens it), so it shows and hides the plain
-		// way — no sliding indicator; the three real tabs keep motion's ones.
-		document.querySelector(".zca-tab-indicator").style.display = "none";
-		for (const t of TABS) $("tab-" + t).hidden = t !== name;
-	} else {
-		const fromSettings = !$("tab-settings").hidden;
-		document.querySelector(".zca-tab-indicator").style.display = "";
-		$("tab-settings").hidden = true;
-		// Back from Settings to the parked tab, sync() would see it as already
-		// current and skip the panel, so show that panel the plain way.
-		if (fromSettings && name === "accounts" && motionTabs.current === $("tab-btn-accounts")) {
-			$("tab-accounts").hidden = false;
-			for (const t of ["add", "connect"]) $("tab-" + t).hidden = true;
-		} else {
-			motionTabs.sync(animate); // slides the indicator, cross-fades the panels
-		}
+		b.tabIndex = b.dataset.tab === name || (name === "settings" && b.dataset.tab === "accounts") ? 0 : -1;
 	}
 	$("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
 	// Settings is a detour: the app reopens on the last real tab, never on Settings.
@@ -991,7 +972,8 @@ $("settings-form").addEventListener("click", (e) => {
 $("settings-form").addEventListener("change", (e) => {
 	if (e.target.matches("input[data-set]")) saveSetting(e.target.dataset.set, e.target.checked);
 });
-$("settings-btn").onclick = () => showTab($("tab-settings").hidden ? "settings" : lastTab);
+// aria-pressed, not `hidden`: a panel stays visible for a moment while it fades out.
+$("settings-btn").onclick = () => showTab($("settings-btn").getAttribute("aria-pressed") === "true" ? lastTab : "settings");
 
 /* ---------- add account (sign-in) ---------- */
 let loginTimer = null;
