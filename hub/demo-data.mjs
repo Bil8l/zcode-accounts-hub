@@ -12,22 +12,14 @@ const TEN_MIN = 600_000;
 
 export function demoState(now = Date.now()) {
 	const sec = (ms) => Math.floor(ms / 1000);
-	const refillMs = (() => {
-		const d = new Date(now);
-		d.setUTCHours(16, 0, 0, 0); // daily refill 16:00 UTC (midnight Beijing)
-		if (d.getTime() <= now) d.setUTCDate(d.getUTCDate() + 1);
-		return d.getTime();
-	})();
+	// Daily refill always ~7 h ahead (on the hour), so every demo state — low,
+	// used up, fast burn — looks the same whatever time the demo runs at. A real
+	// 16:00 UTC refill would make screenshots taken just after it all ~100%.
+	const refillMs = Math.ceil((now + 7 * H) / H) * H;
 	const nextRefill = sec(refillMs) - 1;
 	const curStart = refillMs - DAY; // start of today's refill window, always ≤ now
-	const todayHours = (now - curStart) / H;
 	const GENTLE = 0.015; // fraction per hour the ordinary daily balances burn
 	const FAST = 0.15; // acct-demo-low's GLM-5.4 burns ten times faster today
-	// Early in the day a daily balance has just been refilled, so the remaining
-	// shown follows today's burn curve (down from 100% at rate/hour) instead of
-	// the fixed late-day value. That keeps the last history sample exactly at
-	// the balance shown, and the forecast honest, right after a refill.
-	const dailyLeft = (total, lateDay, rate) => (todayHours <= 3 ? Math.round(total * Math.max(0, Math.min(1, 1 - rate * todayHours))) : lateDay);
 	const weekendEnd = sec(now + 62 * H);
 	const startPlanEnd = sec(now + 30 * H);
 	const bal = (id, model, planName, period, total, remaining, priority) => ({
@@ -54,9 +46,9 @@ export function demoState(now = Date.now()) {
 				{ name: "ZCode Start Plan", endsAt: startPlanEnd },
 			],
 			balances: [
-				bal("b1", "GLM-5.4", "ZCode Start Plan", "daily", 3_000_000, dailyLeft(3_000_000, 1_840_000, GENTLE), 110),
+				bal("b1", "GLM-5.4", "ZCode Start Plan", "daily", 3_000_000, 1_840_000, 110),
 				bal("b2", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 271_500_000, 101),
-				bal("b3", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, dailyLeft(5_000_000, 4_920_000, GENTLE), 80),
+				bal("b3", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, 4_920_000, 80),
 			],
 			t3: { connected: true, instanceId: "acpRegistry_local_acp", displayName: "ZCode", enabled: true, ours: false },
 		},
@@ -78,8 +70,8 @@ export function demoState(now = Date.now()) {
 			user: { id: "u-low", name: "Mira Low", email: "mira.demo@example.com" },
 			plans: [{ name: "ZCode Start Plan", endsAt: startPlanEnd }],
 			balances: [
-				bal("b5", "GLM-5.4", "ZCode Start Plan", "daily", 3_000_000, dailyLeft(3_000_000, 240_000, FAST), 110),
-				bal("b6", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, dailyLeft(5_000_000, 0, GENTLE), 80),
+				bal("b5", "GLM-5.4", "ZCode Start Plan", "daily", 3_000_000, 240_000, 110),
+				bal("b6", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, 0, 80),
 			],
 			t3: { connected: false },
 		},
@@ -115,7 +107,7 @@ export function demoState(now = Date.now()) {
 		},
 	];
 	// Usage history for the last 7 days: one sample every 10 min for the last
-	// 24 h, hourly before that. Daily balances refill at 16:00 UTC — the line
+	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs) — the line
 	// jumps back up to ~100% at each refill — and one-time balances just
 	// decline steadily. acct-demo-low's GLM-5.4 balance burns fast today (its
 	// last ~3 h), so its forecast reads "runs out before the refill"; every
@@ -142,7 +134,6 @@ export function demoState(now = Date.now()) {
 					// a straight tail into the current level (gentle on every
 					// account except the fast burn) and, when more than 3 h old,
 					// a front-loaded decline before it.
-					if (todayHours <= 3) return clamp01(1 - rate * ((t - curStart) / H) + wobble(t, seed));
 					if (t >= now - 3 * H) return clamp01(end + rate * ((now - t) / H) + wobble(t, seed));
 					const fJoin = Math.min(1, end + rate * 3);
 					const k = (now - 3 * H - t) / (now - 3 * H - curStart);
