@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motion demo — ZCode Accounts</title>
+<!-- Served at /static/motion-demo.html by the app; also openable as a file. -->
+<link rel="stylesheet" href="motion.css">
+<style>
+  /* Same variables and feel as the app (hub/accounts-app.html). */
+  :root {
+    --bg: #f6f6f4; --card: #ffffff; --fg: #1c1c1a; --muted: #6b6b66; --line: #e4e3df; --soft: #efeeea;
+    --ok: #1f9d55; --mid: #c98a12; --low: #d1453b; --accent: #2f6fde; --code: #f1f0ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --card: #1e1e1c; --fg: #ecebe7; --muted: #9a9993; --line: #2e2e2b; --soft: #262624;
+      --ok: #3cc173; --mid: #e0a43a; --low: #f06a5f; --accent: #6b9bff; --code: #262624; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 "Segoe UI", system-ui, sans-serif; }
+  .phone { width: 480px; margin: 0 auto; min-height: 100vh; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 12px 16px 0; }
+  .top { display: flex; align-items: center; gap: 8px; }
+  .top h1 { font-size: 15px; margin: 0; font-weight: 650; flex: 1; }
+  .updated { color: var(--muted); font-size: 11.5px; }
+  button { font: inherit; cursor: pointer; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 5px 10px; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.danger { color: var(--low); }
+  .icon { padding: 4px 8px; }
+  .icon svg { display: block; }
+  nav { display: flex; gap: 2px; margin-top: 10px; border-bottom: 1px solid var(--line); }
+  nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 7px 10px; color: var(--muted); }
+  nav button[aria-selected="true"] { color: var(--fg); font-weight: 600; }
+  main, .panels { padding: 12px 16px 8px; display: grid; gap: 10px; align-content: start; }
+  /* rows start invisible so the first-load stagger shows its rise + fade;
+     the static-capture guard restores the final state instantly */
+  .acct { opacity: 0; }
+  [data-m-static] .acct { opacity: 1; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .acct-head { display: flex; align-items: center; gap: 10px; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--soft); flex: none; }
+  .who { flex: 1; min-width: 0; }
+  .who .n { font-weight: 650; }
+  .who .e { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; font-weight: 600; }
+  .p-ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+  .bal { margin-top: 12px; }
+  .bal-top { display: flex; align-items: baseline; gap: 8px; }
+  .bal-name { flex: 1; font-weight: 600; }
+  .bal-name small { font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .pct { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .pct small { font-size: 11px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+  .bar { height: 7px; background: var(--soft); border-radius: 4px; overflow: hidden; margin: 5px 0 4px; }
+  .bar > div { height: 100%; border-radius: 4px; }
+  .meta { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11.5px; }
+  .exp-body { border-top: 1px dashed var(--line); margin-top: 10px; padding-top: 8px; color: var(--muted); font-size: 11.5px; display: grid; gap: 4px; }
+  .spark { display: block; width: 100%; height: 34px; border-radius: 4px; }
+  .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .actions .grow { flex: 1; }
+  .actions button { font-size: 12px; padding: 4px 10px; }
+  .steps { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+  .demo-controls { display: flex; gap: 6px; flex-wrap: wrap; padding: 4px 16px 18px; align-items: center; }
+  .demo-controls .lbl { color: var(--muted); font-size: 11.5px; margin-right: 2px; }
+  .demo-controls button { font-size: 12px; padding: 4px 10px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 4px 0 0; font-weight: 600; }
+  .hint { color: var(--muted); font-size: 12px; margin: 0; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <header>
+    <div class="top">
+      <h1>ZCode Accounts</h1>
+      <span class="updated" id="updated">demo</span>
+      <button class="icon" id="refresh" title="Refresh now">
+        <svg id="refresh-ic" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.7-3.97"/>
+          <path d="M13.8 1.9v3.1h-3.1"/>
+        </svg>
+      </button>
+    </div>
+    <nav id="tablist" role="tablist" aria-label="Sections">
+      <button role="tab" data-tab="accounts" aria-selected="true" aria-controls="panel-accounts">Accounts</button>
+      <button role="tab" data-tab="add" aria-selected="false" aria-controls="panel-add">Add account</button>
+      <button role="tab" data-tab="connect" aria-selected="false" aria-controls="panel-connect">Connect</button>
+    </nav>
+  </header>
+
+  <div class="panels" id="panels">
+    <!-- Accounts: rows with figures, bars, expand, connect, remove -->
+    <section id="panel-accounts" role="tabpanel" aria-label="Accounts">
+
+      <div class="card acct" data-name="alpha">
+        <div class="acct-head">
+          <div class="avatar">A</div>
+          <div class="who"><div class="n">Alpha <span class="tag">Main</span></div><div class="e">alpha@example.com</div></div>
+          <span class="pill p-ok">Ready</span>
+        </div>
+        <div class="bal">
+          <div class="bal-top"><div class="bal-name">GLM-5.3<small>Pro plan</small></div>
+            <div class="pct"><span class="num" data-i="0">61.3</span>%<small>left</small></div></div>
+          <div class="bar"><div class="barfill"></div></div>
+          <div class="meta"><span>613k of 1M tokens left</span><span>refills in 5h 12m</span></div>
+        </div>
+        <div class="exp zca-expand"><div class="exp-clip"><div class="exp-body">
+          <span>Usage line — last 7 days</span>
+          <svg class="spark" viewBox="0 0 300 34" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0,10 L60,14 L120,12 L180,20 L240,24 L300,22 L300,34 L0,34 Z" fill="var(--ok)" opacity=".12"/>
+            <path d="M0,10 L60,14 L120,12 L180,20 L240,24 L300,22" fill="none" stroke="var(--ok)" stroke-width="1.6"/>
+          </svg>
+          <span>Subagents, skills and MCP servers are shared from this account.</span>
+        </div></div></div>
+        <div class="actions">
+          <button class="exp-btn" aria-expanded="false">Details</button>
+          <span class="grow"></span>
+          <button class="cn-btn primary">Connect to T3 Code</button>
+          <button class="rm-btn danger">Remove</button>
+        </div>
+      </div>
+
+      <div class="card acct" data-name="beta">
+        <div class="acct-head">
+          <div class="avatar">B</div>
+          <div class="who"><div class="n">Beta</div><div class="e">beta@example.com</div></div>
+          <span class="pill p-ok">Ready</span>
+        </div>
+        <div class="bal">
+          <div class="bal-top"><div class="bal-name">GLM-5.3<small>Flash plan</small></div>
+            <div class="pct"><span class="num" data-i="1">24.8</span>%<small>left</small></div></div>
+          <div class="bar"><div class="barfill"></div></div>
+          <div class="meta"><span>1.84M of 7.4M tokens left</span><span>refills in 2h 03m</span></div>
+        </div>
+        <div class="exp zca-expand"><div class="exp-clip"><div class="exp-body">
+          <span>Usage line — last 7 days</span>
+          <svg class="spark" viewBox="0 0 300 34" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0,6 L75,10 L150,16 L225,22 L300,26 L300,34 L0,34 Z" fill="var(--mid)" opacity=".12"/>
+            <path d="M0,6 L75,10 L150,16 L225,22 L300,26" fill="none" stroke="var(--mid)" stroke-width="1.6"/>
+          </svg>
+        </div></div></div>
+        <div class="actions">
+          <button class="exp-btn" aria-expanded="false">Details</button>
+          <span class="grow"></span>
+          <button class="cn-btn primary">Connect to T3 Code</button>
+          <button class="rm-btn danger">Remove</button>
+        </div>
+      </div>
+
+      <div class="card acct" data-name="gamma">
+        <div class="acct-head">
+          <div class="avatar">G</div>
+          <div class="who"><div class="n">Gamma</div><div class="e">gamma@example.com</div></div>
+          <span class="pill p-ok">Ready</span>
+        </div>
+        <div class="bal">
+          <div class="bal-top"><div class="bal-name">GLM-4.6<small>Starter plan</small></div>
+            <div class="pct"><span class="num" data-i="2">87.9</span>%<small>left</small></div></div>
+          <div class="bar"><div class="barfill"></div></div>
+          <div class="meta"><span>439k of 500k tokens left</span><span>one-time · expires Aug 30, 14:00</span></div>
+        </div>
+        <div class="exp zca-expand"><div class="exp-clip"><div class="exp-body">
+          <span>Usage line — last 7 days</span>
+          <svg class="spark" viewBox="0 0 300 34" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0,8 L100,9 L200,10 L300,11 L300,34 L0,34 Z" fill="var(--ok)" opacity=".12"/>
+            <path d="M0,8 L100,9 L200,10 L300,11" fill="none" stroke="var(--ok)" stroke-width="1.6"/>
+          </svg>
+        </div></div></div>
+        <div class="actions">
+          <button class="exp-btn" aria-expanded="false">Details</button>
+          <span class="grow"></span>
+          <button class="cn-btn primary">Connect to T3 Code</button>
+          <button class="rm-btn danger">Remove</button>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- Add account: steps card -->
+    <section id="panel-add" role="tabpanel" aria-label="Add account" hidden>
+      <div class="card">
+        <ol class="steps">
+          <li>Click <b>Start sign-in</b>.</li>
+          <li>Copy the link and open it in a <b>private/incognito window</b>, so the browser doesn't reuse an account that's already signed in.</li>
+          <li>Sign in with the account you want to add and approve.</li>
+          <li>It appears under <b>Accounts</b>, ready to connect to T3 Code.</li>
+        </ol>
+        <div class="actions" style="border-top:0">
+          <button class="primary" id="login-start">Start sign-in</button>
+        </div>
+      </div>
+      <p class="hint">Each account keeps its own sign-in in its own folder. Your subagents, skills, MCP servers and plugins are shared with every account automatically.</p>
+    </section>
+
+    <!-- Connect: one card -->
+    <section id="panel-connect" role="tabpanel" aria-label="Connect to T3 Code" hidden>
+      <div class="card">
+        <ol class="steps">
+          <li>New accounts with a plan are <b>connected automatically</b> when you add them.</li>
+          <li>Otherwise press <b>Connect to T3 Code</b>: the account appears in T3 Code's model menu within seconds.</li>
+          <li>To move a chat to another account, pick that account's provider in the chat's model menu.</li>
+        </ol>
+      </div>
+    </section>
+  </div>
+
+  <div class="demo-controls">
+    <span class="lbl">Toasts:</span>
+    <button id="toast-info">Info</button>
+    <button id="toast-success">Success</button>
+    <button id="toast-error">Error</button>
+    <span class="grow" style="flex:1"></span>
+    <button id="reset" title="Restore the demo rows">Reset</button>
+  </div>
+</div>
+
+<script src="motion.js"></script>
+<script>
+(function () {
+  "use strict";
+  const M = window.zcaMotion;
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+
+  /* ---------- tabs: sliding indicator + cross-fading panels ---------- */
+  const tabs = M.tabs($("#tablist"), { panels: $("#panels") });
+  $$("#tablist [data-tab]").forEach((b) => b.addEventListener("click", () => tabs.select(b)));
+
+  /* ---------- bar fill on load ---------- */
+  const rows = $$(".acct");
+  const levelColor = (f) => f > 0.5 ? "var(--ok)" : f > 0.2 ? "var(--mid)" : "var(--low)";
+  function paintBar(row, f) {
+    const fill = $(".barfill", row);
+    fill.style.background = levelColor(f);
+    fill.dataset.frac = f.toFixed(3);
+    M.setBar(fill, f);
+  }
+  rows.forEach((row) => paintBar(row, Number($(".num", row).textContent) / 100));
+
+  /* ---------- first-load staggered rise ---------- */
+  M.stagger(rows);
+
+  /* ---------- expand / collapse (card resize) ---------- */
+  $$(".exp-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const exp = $(".exp", btn.closest(".acct"));
+      const open = !exp.classList.contains("zca-open");
+      btn.setAttribute("aria-expanded", String(open));
+      btn.textContent = open ? "Hide details" : "Details";
+      M.expand(exp, open);
+    });
+  });
+
+  /* ---------- connect: spinner → check morph ---------- */
+  $$(".cn-btn").forEach((btn) => {
+    M.buttonState(btn, "idle"); // reserve the icon slot now so the width never jumps
+    btn.addEventListener("click", async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      await M.spinnerToCheck(btn); // loading → check → idle
+      btn.disabled = false;
+      M.toast("Connected to T3 Code as \"ZCode · " + btn.closest(".acct").dataset.name + "\"", { kind: "success" });
+    });
+  });
+
+  /* ---------- remove: dissolve, then leave the DOM ---------- */
+  $$(".rm-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const row = btn.closest(".acct");
+      await M.dissolve(row);
+      row.remove();
+      M.toast("Removed \"" + row.dataset.name + "\"");
+    });
+  });
+
+  /* ---------- refresh: spin the icon, then move the numbers and bars ---------- */
+  let refreshing = false;
+  $("#refresh").addEventListener("click", async () => {
+    if (refreshing) return;
+    refreshing = true;
+    const ic = $("#refresh-ic");
+    M.spin(ic, true);
+    await new Promise((r) => setTimeout(r, 600));
+    M.spin(ic, false); // finishes the current turn smoothly
+    for (const row of $$(".acct")) {
+      const num = $(".num", row);
+      const v = +(Math.random() * 96 + 2).toFixed(1);
+      num.dataset.target = v.toFixed(1);
+      M.setNumber(num, v.toFixed(1));
+      paintBar(row, v / 100);
+    }
+    $("#updated").textContent = "updated just now";
+    M.toast("Accounts refreshed", { kind: "success" });
+    refreshing = false;
+  });
+
+  /* ---------- toasts ---------- */
+  $("#toast-info").addEventListener("click", () => M.toast("Sign-in link copied — open it in a private window."));
+  $("#toast-success").addEventListener("click", () => M.toast("Account connected. It shows up in T3 Code in seconds.", { kind: "success" }));
+  $("#toast-error").addEventListener("click", () => M.toast("Could not read this account right now.", { kind: "error" }));
+
+  /* ---------- misc ---------- */
+  $("#login-start").addEventListener("click", () => M.toast("Sign-in started. Waiting for the browser…"));
+  $("#reset").addEventListener("click", () => location.reload());
+})();
+</script>
+</body></html>
