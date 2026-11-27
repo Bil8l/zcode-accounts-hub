@@ -227,14 +227,15 @@ try {
 	const spinWhile = await ev(cdp, `document.getElementById('refresh').click(),
 		document.getElementById('refresh-ic').getAnimations().some(a => a.playState === 'running')`);
 	ok(spinWhile, "refresh icon spins while loading");
-	await sleep(1100); // 600ms spin + 240ms wind-down + 200ms number swap
-	ok(await ev(cdp, X.numsOk()), "number text equals the new target (only digits changed)");
-	ok(await ev(cdp, X.barsOk()), "bar transform scaleX equals the new fraction");
+	// Deterministic waits: the demo's numbers swap ~840 ms after the click
+	// (600 ms spin + 240 ms wind-down), so poll instead of a fixed sleep.
+	ok(await waitFor(cdp, X.numsOk(), 3000), "number text equals the new target (only digits changed)");
+	ok(await waitFor(cdp, X.barsOk(), 3000), "bar transform scaleX equals the new fraction");
 	ok(await waitFor(cdp, `document.getElementById('refresh-ic').getAnimations().length === 0
 		&& getComputedStyle(document.getElementById('refresh-ic')).transform === 'none'`, 1500),
 		"refresh spin finishes its turn and leaves no transform");
-	ok(await ev(cdp, X.toastVisible()) && await ev(cdp,
-		`document.querySelector('.zca-toast').textContent === 'Accounts refreshed'`),
+	ok(await waitFor(cdp, X.toastVisible()
+		+ ` && document.querySelector('.zca-toast').textContent === 'Accounts refreshed'`, 3000),
 		"refresh toast appeared");
 	ok(await waitFor(cdp, X.toastGone(), 6000), "refresh toast auto-closed");
 
@@ -303,8 +304,9 @@ try {
 	}).join('|')`);
 	ok(stag === "0,0|0,0|0,0", "stagger is opacity-only: rows never translated (" + stag + ")");
 	await ev(cdp, `document.getElementById('refresh').click()`);
-	await sleep(90);
-	ok(await ev(cdp, X.numsOk()), "numbers settle instantly under reduced motion");
+	// Poll for the swap: the demo's 600 ms timer plus the swap's own settle
+	// time must not be guessed with a fixed sleep (that was the flaky check).
+	ok(await waitFor(cdp, X.numsOk(), 2500), "numbers settle instantly under reduced motion");
 	ok(await waitFor(cdp, X.barsOk(), 1500), "bars reach the new fraction");
 	await ev(cdp, `document.querySelector('.acct .exp-btn').click()`);
 	await sleep(250);

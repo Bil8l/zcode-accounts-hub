@@ -1,14 +1,18 @@
 /**
  * smoke-ui.mjs — drives the app in DEMO mode from headless Edge over the
  * Chrome DevTools Protocol (Node built-in fetch + WebSocket, no npm installs)
- * and checks the issue #4 UI features plus every existing flow:
+ * and checks the issue #4 UI features, the issue #3 motion wiring and every
+ * existing flow:
  *
  *   forecast lines (expanded + collapsed hint) · sort & filter (+ persistence)
  *   chart range switch + keyboard readout · nicknames (set / show / clear /
  *   connect-tab provider name / T3 status) · refresh countdown (ticks, resets)
- *   expand/collapse · connect · disconnect · two-step remove · sign-in
- *   start/cancel · open-in-browser buttons · empty state · copy buttons ·
- *   zero console errors
+ *   expand/collapse (grid-rows height) · connect (spinner→check→idle) ·
+ *   disconnect · two-step remove (dissolve) · sign-in start/cancel ·
+ *   open-in-browser buttons · empty state · copy buttons · toasts on connect /
+ *   disconnect / remove / label save / refused action · sliding tab indicator ·
+ *   first-load stagger · no alert() dialogs · the same core flow again under
+ *   prefers-reduced-motion · zero console errors
  *
  * Usage: node hub/tools/smoke-ui.mjs
  * Starts its own demo server on a random port and a throwaway Edge profile —
@@ -103,6 +107,8 @@ try {
 
 	/* ---------- CDP helpers ---------- */
 	const consoleErrors = [];
+	let dialogCount = 0; // alert()/confirm() would open one; the app must never
+	cdp.on("Page.javascriptDialogOpening", () => dialogCount++);
 	cdp.on("Runtime.consoleAPICalled", (p) => { if (p.type === "error") consoleErrors.push(p.args?.map((a) => a.value ?? a.description ?? "").join(" ").slice(0, 200) || "console.error"); });
 	cdp.on("Runtime.exceptionThrown", (p) => consoleErrors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || "exception"));
 	cdp.on("Log.entryAdded", (p) => { if (p.entry?.level === "error") consoleErrors.push(String(p.entry.text).slice(0, 200)); });
@@ -228,6 +234,7 @@ try {
 	await evalJs(`(() => { const i = document.querySelector('.rename-input'); i.value = 'Mira the Burner'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
 	await waitFor(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent === 'Mira the Burner'`, "nickname to appear");
 	check("editor closes after saving", await evalJs(`!document.querySelector('.rename-input')`));
+	check("label save raises a success toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-success')`));
 	await evalJs(`document.getElementById('refresh').click()`);
 	await waitFor(`!document.getElementById('refresh').disabled`, "refresh to finish", 15_000);
 	check("nickname persists across refresh", (await evalJs(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent`)) === "Mira the Burner");
@@ -235,11 +242,29 @@ try {
 	await evalJs(`document.getElementById('tab-btn-connect').click()`);
 	const connName = await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"]').textContent`);
 	check("Connect card shows 'ZCode · <nickname>'", connName.includes("ZCode · Mira the Burner"));
-	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="connect"]').click()`);
+	// Connect: sample the button's motion state until the morph has cycled back
+	// to idle — only then does the app reload and re-render the card.
+	const morph = await evalJs(`(async () => {
+		const btn = document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="connect"]');
+		const seen = [];
+		const t0 = Date.now();
+		btn.click();
+		while (Date.now() - t0 < 5000) {
+			const s = btn.dataset.mState || "";
+			if (seen[seen.length - 1] !== s) seen.push(s);
+			if (s === "idle" && seen.includes("done")) break;
+			if (!btn.isConnected) break; // card re-rendered
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		return seen;
+	})()`);
+	check("connect button runs loading → check → idle", morph.includes("loading") && morph.includes("done") && morph.includes("idle"), JSON.stringify(morph));
 	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Connected'`, "connect to finish");
 	check("T3 status shows 'Connected' after connect", true);
+	check("connect raises a success toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-success')`));
 	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="disconnect"]').click()`);
 	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Not in T3 Code'`, "disconnect to finish");
+	check("disconnect raises an info toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-info')`));
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-low"] [data-rename]').click()`);
 	await evalJs(`(() => { const i = document.querySelector('.rename-input'); i.value = ''; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
@@ -261,13 +286,19 @@ try {
 	check("countdown resets after a manual refresh", /^next refresh in (5\d|60) s$/.test(cd2), JSON.stringify(cd2));
 
 	/* 6. existing flows */
+	// Fresh 60 s auto-refresh window: the reload below re-arms the countdown so
+	// it can't re-render rows in the middle of this section's checks.
+	await navigate();
 	// main may still be open from the chart tests — collapse it first so the cycle below starts closed
 	await evalJs(`(() => { const r = document.querySelector('[data-acct="main"] .row'); if (r.getAttribute('aria-expanded') === 'true') r.click(); })()`);
+	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height < 1`, "main to start closed", 2000).catch(() => {});
 	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	const open1 = await evalJs(`!document.getElementById('acct-body-main').hidden`);
+	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height > 40`, "main to expand", 2500);
+	const open1 = await evalJs(`document.getElementById('acct-body-main').getBoundingClientRect().height`);
 	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
-	const open2 = await evalJs(`!document.getElementById('acct-body-main').hidden`);
-	check("expand/collapse still works", open1 === true && open2 === false);
+	await waitFor(`document.getElementById('acct-body-main').getBoundingClientRect().height < 1
+		&& !document.getElementById('acct-body-main').classList.contains('zca-open')`, "main to collapse", 2500);
+	check("expand/collapse still works (grid-rows height)", open1 > 40, `${open1}`);
 	await evalJs(`document.getElementById('tab-btn-connect').click()`);
 	await evalJs(`[...document.querySelectorAll('#connect-list details')].forEach(d => d.open = true)`);
 	await evalJs(`document.querySelector('#connect-list [data-copy]').click()`);
@@ -281,6 +312,92 @@ try {
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
 	await waitFor(`![...document.querySelectorAll('#acct-list .acct')].some(s => s.dataset.acct === 'acct-demo-dup')`, "the duplicate row to disappear", 15_000);
 	check("two-step remove deletes the account", true);
+	check("remove raises a success toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-success')`));
+
+	/* 7. motion: error toast + dialog guard + sliding indicator */
+	// Force a failing call through the real UI. Every account is removable now,
+	// so the demo server never refuses — fetch is stubbed to refuse this one
+	// remove instead, and the app's own click handling walks its error path
+	// exactly as it would with a real refusal. The remove button is injected
+	// into main's (closed) detail body.
+	await evalJs(`(() => {
+		const realFetch = window.fetch;
+		window.__zcaRealFetch = realFetch;
+		window.fetch = (input, init) => {
+			const url = String(typeof input === "string" ? input : input?.url ?? "");
+			if (url.includes("/api/remove?key=main")) {
+				return Promise.resolve(new Response(JSON.stringify({ error: "refused for the test" }), { status: 500, headers: { "Content-Type": "application/json" } }));
+			}
+			return realFetch(input, init);
+		};
+	})()`);
+	await evalJs(`(() => {
+		const pad = document.querySelector('[data-acct="main"] .body-pad');
+		pad.insertAdjacentHTML('beforeend', '<div class="actions"><button class="btn btn-danger" type="button" data-act="remove" data-key="main">Remove</button></div>');
+	})()`);
+	await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').click()`);
+	check("remove arms with a second click needed", (await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').textContent`)) === "Confirm remove");
+	await evalJs(`document.querySelector('[data-acct="main"] [data-act="remove"]').click()`);
+	await waitFor(`!!document.querySelector('.zca-toast.zca-kind-error')`, "the refused remove to show an error toast", 6000);
+	check("refused action raises an error toast (role=alert)", (await evalJs(`document.querySelector('.zca-toast.zca-kind-error').getAttribute('role')`)) === "alert");
+	await waitFor(`!document.querySelector('.zca-toast')`, "the error toast to close", 8000);
+	// Restore the real fetch and take the injected button back out.
+	await evalJs(`(() => {
+		window.fetch = window.__zcaRealFetch;
+		delete window.__zcaRealFetch;
+		document.querySelector('[data-acct="main"] [data-act="remove"]')?.closest('.actions')?.remove();
+	})()`);
+
+	// The sliding indicator must end up under the active tab.
+	await evalJs(`document.getElementById('tab-btn-add').click()`);
+	await sleep(300); // 200 ms slide + settle
+	const indOff = await evalJs(`(() => {
+		const i = document.querySelector('.zca-tab-indicator').getBoundingClientRect();
+		const t = document.querySelector('[aria-selected="true"]').getBoundingClientRect();
+		return [Math.abs(i.left - t.left), Math.abs(i.width - t.width)];
+	})()`);
+	check("tab indicator ends under the active tab", indOff[0] < 2 && indOff[1] < 2, JSON.stringify(indOff));
+	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
+	await sleep(300);
+
+	/* 8. prefers-reduced-motion: reduce */
+	await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+	await navigate();
+	await sleep(500); // stagger settle (opacity-only under reduce)
+	// The stagger's fill holds an interpolated identity matrix after finishing;
+	// what matters is that the translation components are zero.
+	const stagR = await evalJs(`[...document.querySelectorAll('#acct-list .acct')].map(s => {
+		const m = /matrix\\(([-\\d.]+),\\s*([-\\d.]+),\\s*([-\\d.]+),\\s*([-\\d.]+),\\s*([-\\d.]+),\\s*([-\\d.]+)\\)/.exec(getComputedStyle(s).transform) || [];
+		return m.length ? Math.abs(parseFloat(m[5])) + Math.abs(parseFloat(m[6])) : 0;
+	}).join('|')`);
+	check("reduced motion: rows never translated on load", stagR.split("|").every((v) => Number(v) < 0.5), stagR);
+	await evalJs(`document.querySelector('[data-acct="main"] .row').click()`);
+	await waitFor(`document.querySelector('[data-acct="main"] .body').getBoundingClientRect().height > 40`, "reduced expand to open", 2500);
+	check("reduced motion: expand still opens, without movement", true);
+	await evalJs(`document.getElementById('tab-btn-connect').click()`);
+	await sleep(200);
+	const indR = await evalJs(`(() => {
+		const i = document.querySelector('.zca-tab-indicator').getBoundingClientRect();
+		const t = document.querySelector('[aria-selected="true"]').getBoundingClientRect();
+		return Math.abs(i.left - t.left) + Math.abs(i.width - t.width);
+	})()`);
+	check("reduced motion: indicator still placed under the active tab", indR < 2, String(indR));
+	// Back to Accounts: a hidden panel reports transform "none" for its bars,
+	// so the settle check below needs the list rendered.
+	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
+	await sleep(300); // cross-fade settle
+	await evalJs(`document.getElementById('refresh').click()`);
+	await waitFor(`!document.getElementById('refresh').disabled`, "reduced-motion refresh to finish", 15_000);
+	// setNumber strips its aria-label once the swap settles and setBar's target
+	// lands one rAF after the render — poll for both instead of fixed sleeps.
+	await waitFor(`document.querySelectorAll('.num[aria-label]').length === 0`, "reduced figures to settle", 2500);
+	check("reduced motion: figures settle after refresh", true);
+	await waitFor(`Array.from(document.querySelectorAll('.bar > i[data-frac]')).every(f => {
+		const m = /matrix\\(([-\\d.]+),/.exec(getComputedStyle(f).transform) || [];
+		return Math.abs(parseFloat(m[1]) - parseFloat(f.dataset.frac)) < 0.02;
+	})`, "reduced bars to settle", 2500);
+	check("reduced motion: bars settle at their fractions", true);
+	await cdp.send("Emulation.setEmulatedMedia", { features: [] });
 	await evalJs(`document.getElementById('tab-btn-add').click()`);
 	await evalJs(`document.getElementById('login-start').click()`);
 	await waitFor(`!document.getElementById('login-panel').hidden && !!document.getElementById('login-url').textContent`, "sign-in to start");
@@ -297,7 +414,7 @@ try {
 	await waitFor(`document.getElementById('login-msg').textContent.includes('cancelled')`, "sign-in to cancel");
 	check("sign-in cancels", true);
 
-	/* 7. empty state: /api/accounts with zero accounts, stubbed per navigation via the hash */
+	/* 9. empty state: /api/accounts with zero accounts, stubbed per navigation via the hash */
 	await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `
 	if (location.hash.includes("empty=1")) {
 		const realFetch = window.fetch;
@@ -321,11 +438,14 @@ try {
 	await waitFor(`!!document.querySelector('#acct-list .empty [data-goto="add"]')`, "the empty-state card");
 	check("empty list shows 'No accounts yet.' with an Add account button", (await evalJs(`document.querySelector('#acct-list .empty').textContent`)).includes("No accounts yet."));
 	await evalJs(`document.querySelector('#acct-list [data-goto="add"]').click()`);
-	check("empty card's Add account opens the add tab", await evalJs(`!document.getElementById('tab-add').hidden && document.getElementById('tab-accounts').hidden`));
+	// The old panel hides only once its cross-fade has finished (motion panels).
+	await waitFor(`!document.getElementById('tab-add').hidden && document.getElementById('tab-accounts').hidden`, "the accounts panel to cross-fade away", 2000);
+	check("empty card's Add account opens the add tab", true);
 	check("summary strip still counts zero accounts", (await evalJs(`document.getElementById('summary').textContent`)).includes("no accounts yet"));
 
-	/* 8. console */
+	/* 10. console + dialogs */
 	check("zero console errors", consoleErrors.length === 0, consoleErrors.join(" | ").slice(0, 400));
+	check("no alert() dialogs ever opened", dialogCount === 0, `${dialogCount} dialog(s)`);
 
 	console.log(failures.length ? `\n${failures.length} check(s) failed:\n- ${failures.join("\n- ")}` : `\nAll ${passed} smoke checks passed.`);
 	process.exitCode = failures.length ? 1 : 0;
