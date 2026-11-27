@@ -648,7 +648,7 @@ const loadingHtml = () => `<div class="empty">${state.offline ? "Can't reach the
 
 /* ---------- value animations (#3): bars and figures from their last render ---------- */
 /**
- * Last rendered fraction/figure per value slot — "acct|mini:MODEL",
+ * Last rendered fraction/figure per value slot: "acct|mini:MODEL",
  * "acct|bal:MODEL#0" (+ ":rem"/":tot" for the token counts), "tile:MODEL".
  * Keyed DOM patching rebuilds a row whenever its HTML changed, exactly when a
  * value changed; the slot map is what lets the fresh markup animate from the
@@ -798,10 +798,10 @@ async function runAction(btn) {
 		}
 		if (act === "connect") {
 			await zcaMotion.spinnerToCheck(btn); // loading → check morph → idle
-			zcaMotion.toast(`Connected to T3 Code as “ZCode · ${accountName(a)}”`, { kind: "success" });
+			zcaMotion.toast(`Connected to T3 Code as ZCode · ${accountName(a)}`, { kind: "success" });
 		} else {
 			await pause(600); // the spinner stays long enough to register
-			zcaMotion.toast(`Disconnected “${accountName(a)}” from T3 Code`, { kind: "info" });
+			zcaMotion.toast(`Disconnected ${accountName(a)} from T3 Code`, { kind: "info" });
 		}
 	} else if (act === "remove") {
 		btn.disabled = true;
@@ -814,7 +814,7 @@ async function runAction(btn) {
 			btn.textContent = "Remove";
 			return;
 		}
-		zcaMotion.toast(`Removed “${accountName(a)}”`, { kind: "success" });
+		zcaMotion.toast(`Removed ${accountName(a)}`, { kind: "success" });
 		const sec = btn.closest(".acct");
 		if (sec?.isConnected) await zcaMotion.dissolve(sec); // collapse + blur + fade first
 		sec?.remove();
