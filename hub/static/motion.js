@@ -14,15 +14,23 @@
  *     tablistEl[data-panels="<id>"]; panels linked to tabs via
  *     aria-controls/data-panel or by matching order. Follows aria-selected
  *     changes on its own; or call .select(tabEl | name).
- * ── zcaMotion.setNumber(el, text) → Promise
+ * ── zcaMotion.setNumber(el, text, prevText) → Promise
  *     "Number subtle change": diffs old vs new text character by character;
  *     only changed characters cross-fade (old out up, new in from below,
  *     ≤ 6px). Works with tabular numbers and strings like "61.3%", "1.84M",
  *     "12:40". Final state is one plain text node; aria-label carries the
- *     full value while animating. el must be text-only.
- * ── zcaMotion.setBar(fillEl, fraction)
+ *     full value while animating. el must be text-only. prevText is the
+ *     value the element showed BEFORE it was (re)rendered — it lets a caller
+ *     that rebuilds its DOM animate from the old figure instead of from the
+ *     element's own text (which already is the new one); it is only consulted
+ *     for elements this helper has never touched, so an interrupted swap
+ *     always continues from its own last target.
+ * ── zcaMotion.setBar(fillEl, fraction, from)
  *     Bar fill via transform: scaleX() from the current to the new value
- *     (transform-origin left; CSS transition retargets mid-flight).
+ *     (transform-origin left; CSS transition retargets mid-flight). `from`
+ *     seeds a freshly rendered fill (no inline transform yet) with a start
+ *     value — 0 for "fill on load", the old fraction for "old → new on
+ *     refresh" — and is ignored for fills that already have a transform.
  * ── zcaMotion.expand(el, open) → Promise
  *     "Card resize": height via grid-template-rows 0fr → 1fr on a
  *     .zca-expand wrapper with exactly ONE child; content fades with it.
@@ -302,12 +310,16 @@
 
 	const numState = new WeakMap(); // el -> { text, run }
 
-	function setNumber(el, newText) {
+	function setNumber(el, newText, prevText = null) {
 		const text = String(newText ?? "");
 		return new Promise((resolve) => {
 			if (!el) return resolve();
 			markStatic();
-			const old = numState.get(el)?.text ?? el.textContent ?? "";
+			// prevText only seeds elements this helper has never animated; an
+			// interrupted swap always resumes from its own last target.
+			const old = prevText != null && !numState.has(el)
+				? String(prevText)
+				: (numState.get(el)?.text ?? el.textContent ?? "");
 			numState.set(el, { text, run: null });
 			if (old === text) return resolve();
 			if (isStatic() || !WAAPI) { // final state instantly
@@ -394,13 +406,21 @@
 
 	/* ---------- setBar: scaleX from the current to the new fraction ---------- */
 
-	function setBar(fillEl, fraction) {
+	function setBar(fillEl, fraction, from = null) {
 		if (!fillEl) return;
 		markStatic();
 		const f = Math.max(0, Math.min(1, Number(fraction) || 0));
 		fillEl.classList.add("zca-bar-fill");
 		fillEl.style.width = "100%"; // the fill now scales, not resizes
 		if (isStatic()) { fillEl.style.transform = `scaleX(${f})`; return; }
+		if (from != null && !fillEl.style.transform) {
+			// Freshly rendered fill: commit the start value before transitioning,
+			// so "old → new" survives a caller that rebuilds its DOM.
+			fillEl.style.transition = "none";
+			fillEl.style.transform = `scaleX(${Math.max(0, Math.min(1, Number(from) || 0))})`;
+			void fillEl.offsetWidth;
+			fillEl.style.transition = "";
+		}
 		// rAF so a freshly inserted fill transitions from its rendered state
 		requestAnimationFrame(() => { fillEl.style.transform = `scaleX(${f})`; });
 	}
