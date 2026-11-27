@@ -800,11 +800,15 @@ function setBrowserLabels(b) {
 	$("login-private").textContent = b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "Private window";
 	$("login-private").hidden = !b.privateName;
 }
-/** Opening the tab starts the sign-in tool in the background, so Start sign-in has its link ready (the tool needs ~2.5 s). */
+/**
+ * Opening the tab starts the sign-in tool in the background, so Start sign-in has its link ready (the tool needs ~2.5 s).
+ * The server retires a standby after 5 min, so the page asks again every minute while the tab stays open.
+ */
 function warmLogin() {
 	if (state.login.state === "waiting") return;
 	api("/api/login/warm", { method: "POST" }).then((r) => setBrowserLabels(r?.browser)).catch(() => {});
 }
+setInterval(() => { if (!$("tab-add").hidden && !document.hidden) warmLogin(); }, 60_000);
 function stopLoginPolling() { clearTimeout(loginTimer); loginTimer = null; }
 function pollLogin() {
 	if (loginTimer) return;

@@ -199,6 +199,8 @@ function spawnLoginCli() {
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	const cli = { proc, folder, url: null, output: "", startedAt: Date.now(), onUrl: null, adopted: false };
+	// Without a listener a failed spawn (blocked exe) is an uncaught error that takes the server down; "exit" still follows.
+	proc.on("error", (e) => (cli.output += `\nError: ${e.message}`));
 	const onData = (chunk) => {
 		cli.output += chunk.toString();
 		const flat = cli.output.replace(/\r?\n(?=[^\s])/g, (m, off) => (/https?:\/\/\S*$/.test(cli.output.slice(0, off)) ? "" : m));
@@ -396,6 +398,8 @@ const INSTALLED = [
 	"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 ];
 let browserInfo = null; // { name, privateName, exe, flag }
+// Started at load; the login routes await it so the button labels never depend on timing.
+const browserReady = DEMO ? Promise.resolve() : detectBrowser().then((b) => (browserInfo = b), () => {});
 
 function regValue(key, name) {
 	return new Promise((resolve) => {
@@ -424,14 +428,21 @@ const browserLabels = () => (browserInfo ? { name: browserInfo.name, privateName
 function openInBrowser(mode) {
 	if (login?.state !== "waiting" || !login.url) throw new Error("No sign-in link yet");
 	const b = browserInfo ?? { name: "your browser" };
+	const session = login;
+	const launch = (exe, args) => {
+		const child = spawn(exe, args, { detached: true, stdio: "ignore" });
+		// A browser that fails to start must not take the server down; the link stays there to copy.
+		child.on("error", () => (session.message = "Couldn't open the browser. Copy the link and sign in with the account you want to add."));
+		child.unref();
+	};
 	if (mode === "private") {
 		if (!b.exe || !b.privateName) throw new Error("No private window available. Copy the link instead.");
-		spawn(b.exe, [b.flag, login.url], { detached: true, stdio: "ignore" }).unref();
+		launch(b.exe, [b.flag, login.url]);
 		login.message = `Opened in ${b.privateName}. Sign in there with the account you want to add.`;
 	} else {
 		// The named browser directly; rundll32 (the Windows default handler) only when none was found.
-		if (b.exe) spawn(b.exe, [login.url], { detached: true, stdio: "ignore" }).unref();
-		else spawn("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url], { detached: true, stdio: "ignore" }).unref();
+		if (b.exe) launch(b.exe, [login.url]);
+		else launch("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url]);
 		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use the private button.`;
 	}
 	return mode;
@@ -580,6 +591,7 @@ const server = http.createServer(async (req, res) => {
 			await removeAccount(key);
 			return json(res, 200, { ok: true });
 		}
+		if (url.pathname.startsWith("/api/login/")) await browserReady;
 		if (url.pathname === "/api/login/warm" && req.method === "POST") {
 			warmLogin();
 			return json(res, 200, { ok: true, browser: browserLabels() });
@@ -631,8 +643,14 @@ function openWindow() {
 	}
 }
 
-// A standby sign-in must not outlive the app (its empty folder is swept on the next start anyway).
-process.on("exit", dropStandby);
+// A standby sign-in must not outlive the app. Its exit handler can't run once
+// the app is exiting, so the empty folder goes here (best effort; a folder the
+// CLI still holds is swept on the next start).
+process.on("exit", () => {
+	const s = standby;
+	dropStandby();
+	if (s) cleanupFolder(s.folder);
+});
 
 server.on("error", (e) => {
 	if (e.code === "EADDRINUSE") {
@@ -646,10 +664,7 @@ server.on("error", (e) => {
 });
 server.listen(PORT, "127.0.0.1", () => {
 	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
-	if (!DEMO) {
-		sweepAbandonedSignIns();
-		detectBrowser().then((b) => (browserInfo = b));
-	}
+	if (!DEMO) sweepAbandonedSignIns();
 	if (!process.argv.includes("--no-open")) openWindow();
 	setInterval(() => {
 		if (standby && Date.now() - standby.startedAt > WARM_MAX_MS) dropStandby();
