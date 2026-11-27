@@ -14,7 +14,7 @@ A small window opens with three tabs:
 | Tab | What it does |
 |---|---|
 | Accounts | A summary of the quota left per model across every account, then one compact row per account. Expand a row (click it) for the balances with refill/expiry, a usage chart, plan end dates, the T3 Code status and the Connect / Disconnect / Remove buttons. |
-| Add account | Start a sign-in — the page opens in your default browser automatically; a private-window button is there for when that browser already has the account signed in. Accounts with a plan connect to T3 Code automatically. |
+| Add account | Start a sign-in. The page opens in your browser by itself. If that browser is signed in to a different Z.AI account, use the incognito button next to it. Accounts with a plan connect to T3 Code on their own (a setting). |
 | Connect to T3 Code | One card per account; manual setup values are collapsed under "Manual setup values". |
 
 The window closes its background server about a minute after you close it.
@@ -26,7 +26,7 @@ The window closes its background server about a minute after you close it.
   itself while it holds a sign-in. A fresh install starts with an empty list.
 - The `~/.zcode` account is a regular account, no special status: it can be
   connected, disconnected and removed like any other. Removing it signs that
-  account out (credentials only — the desktop app's tree and its other data
+  account out (credentials only; the desktop app's tree and its other data
   stay), and it leaves the list until you sign in again.
 - T3 Code runs one ZCode provider per account, pointed at it with
   `ZCODE_HOME=<that folder>`. Switching provider in a chat moves the chat to
