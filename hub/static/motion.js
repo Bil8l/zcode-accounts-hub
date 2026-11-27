@@ -7,22 +7,32 @@
  * cleans up the listeners and classes it adds.
  *
  * API
- * ── zcaMotion.tabs(tablistEl, {panels}) → {select, sync, destroy, current}
+ * ── zcaMotion.tabs(tablistEl, {panels}) → {select, open, sync, destroy, current}
  *     Sliding pill/underline indicator + cross-fading panels.
+ *     open(panelEl) shows a panel with no tab of its own (a settings page
+ *     behind a button): no tab selected, indicator hidden, same cross-fade.
  *     Markup: tab buttons ([role=tab] or [data-tab]) inside tablistEl; panels
  *     container either passed as opts.panels or referenced from
  *     tablistEl[data-panels="<id>"]; panels linked to tabs via
  *     aria-controls/data-panel or by matching order. Follows aria-selected
  *     changes on its own; or call .select(tabEl | name).
- * ── zcaMotion.setNumber(el, text) → Promise
+ * ── zcaMotion.setNumber(el, text, prevText) → Promise
  *     "Number subtle change": diffs old vs new text character by character;
  *     only changed characters cross-fade (old out up, new in from below,
  *     ≤ 6px). Works with tabular numbers and strings like "61.3%", "1.84M",
  *     "12:40". Final state is one plain text node; aria-label carries the
- *     full value while animating. el must be text-only.
- * ── zcaMotion.setBar(fillEl, fraction)
+ *     full value while animating. el must be text-only. prevText is the
+ *     value the element showed BEFORE it was (re)rendered — it lets a caller
+ *     that rebuilds its DOM animate from the old figure instead of from the
+ *     element's own text (which already is the new one); it is only consulted
+ *     for elements this helper has never touched, so an interrupted swap
+ *     always continues from its own last target.
+ * ── zcaMotion.setBar(fillEl, fraction, from)
  *     Bar fill via transform: scaleX() from the current to the new value
- *     (transform-origin left; CSS transition retargets mid-flight).
+ *     (transform-origin left; CSS transition retargets mid-flight). `from`
+ *     seeds a freshly rendered fill (no inline transform yet) with a start
+ *     value — 0 for "fill on load", the old fraction for "old → new on
+ *     refresh" — and is ignored for fills that already have a transform.
  * ── zcaMotion.expand(el, open) → Promise
  *     "Card resize": height via grid-template-rows 0fr → 1fr on a
  *     .zca-expand wrapper with exactly ONE child; content fades with it.
@@ -222,9 +232,10 @@
 
 		/** Cross-fade panels: old fades out overlaid, new rises in (≤ 4px). */
 		function showPanel(tabEl, animate) {
-			if (!panelBox) return;
-			const target = panelFor(tabEl);
-			if (!target) return;
+			showPanelEl(panelFor(tabEl), animate);
+		}
+		function showPanelEl(target, animate) {
+			if (!panelBox || !target) return;
 			currentPanel = target;
 			const canMove = animate && WAAPI && !isStatic() && !prefersReduced();
 			for (const p of Array.from(panelBox.children)) {
@@ -262,15 +273,30 @@
 				? ts.find((x) => x.dataset.tab === t || x.id === t || x.textContent.trim() === t)
 				: t;
 			if (!tab || tab === currentTab) return;
+			const fromNone = currentTab === null;
 			currentTab = tab;
 			for (const x of ts) x.setAttribute("aria-selected", x === tab ? "true" : "false");
-			place(tab, animate);
+			ind.style.opacity = "";
+			place(tab, animate && !fromNone); // back from a tab-less panel: the indicator reappears in place
 			showPanel(tab, animate);
 		}
 
-		/** External aria-selected / class changes land here. */
+		/**
+		 * Show a panel that has no tab (a settings page opened from a button):
+		 * no tab is selected, the indicator hides, panels cross-fade as usual.
+		 * Selecting any tab afterwards returns to the normal state.
+		 */
+		function open(panelEl, animate = true) {
+			if (!panelEl) return;
+			currentTab = null;
+			for (const x of tabEls()) x.setAttribute("aria-selected", "false");
+			ind.style.opacity = "0";
+			showPanelEl(panelEl, animate);
+		}
+
+		/** External aria-selected / class changes land here. Nothing selected (a tab-less panel is open) is left alone. */
 		function sync(animate = true) {
-			const act = active();
+			const act = tabEls().find((t) => t.getAttribute("aria-selected") === "true" || t.classList.contains("on") || t.classList.contains("active"));
 			if (act && act !== currentTab) select(act, animate);
 		}
 
@@ -292,6 +318,7 @@
 
 		return {
 			select,
+			open,
 			sync,
 			destroy() { mo.disconnect(); window.removeEventListener("resize", onResize); },
 			get current() { return currentTab; },
@@ -302,12 +329,16 @@
 
 	const numState = new WeakMap(); // el -> { text, run }
 
-	function setNumber(el, newText) {
+	function setNumber(el, newText, prevText = null) {
 		const text = String(newText ?? "");
 		return new Promise((resolve) => {
 			if (!el) return resolve();
 			markStatic();
-			const old = numState.get(el)?.text ?? el.textContent ?? "";
+			// prevText only seeds elements this helper has never animated; an
+			// interrupted swap always resumes from its own last target.
+			const old = prevText != null && !numState.has(el)
+				? String(prevText)
+				: (numState.get(el)?.text ?? el.textContent ?? "");
 			numState.set(el, { text, run: null });
 			if (old === text) return resolve();
 			if (isStatic() || !WAAPI) { // final state instantly
@@ -394,13 +425,21 @@
 
 	/* ---------- setBar: scaleX from the current to the new fraction ---------- */
 
-	function setBar(fillEl, fraction) {
+	function setBar(fillEl, fraction, from = null) {
 		if (!fillEl) return;
 		markStatic();
 		const f = Math.max(0, Math.min(1, Number(fraction) || 0));
 		fillEl.classList.add("zca-bar-fill");
 		fillEl.style.width = "100%"; // the fill now scales, not resizes
 		if (isStatic()) { fillEl.style.transform = `scaleX(${f})`; return; }
+		if (from != null && !fillEl.style.transform) {
+			// Freshly rendered fill: commit the start value before transitioning,
+			// so "old → new" survives a caller that rebuilds its DOM.
+			fillEl.style.transition = "none";
+			fillEl.style.transform = `scaleX(${Math.max(0, Math.min(1, Number(from) || 0))})`;
+			void fillEl.offsetWidth;
+			fillEl.style.transition = "";
+		}
 		// rAF so a freshly inserted fill transitions from its rendered state
 		requestAnimationFrame(() => { fillEl.style.transform = `scaleX(${f})`; });
 	}
