@@ -273,6 +273,7 @@ try {
 	await evalJs(`document.querySelector('#connect-list [data-copy]').click()`);
 	await sleep(400);
 	check("copy button reacts", ["Copied", "Copy failed"].includes(await evalJs(`document.querySelector('#connect-list [data-copy]').textContent`)));
+	check("the ~/.zcode account (built-in ZCode provider) has a Disconnect button like any other", await evalJs(`!!document.querySelector('#connect-list [data-acct="main"] [data-act="disconnect"]')`));
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] .row').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-dup"] [data-act="remove"]').click()`);
@@ -284,11 +285,14 @@ try {
 	await evalJs(`document.getElementById('login-start').click()`);
 	await waitFor(`!document.getElementById('login-panel').hidden && !!document.getElementById('login-url').textContent`, "sign-in to start");
 	check("sign-in shows the authorize link", (await evalJs(`document.getElementById('login-url').textContent`)).startsWith("https://chat.z.ai/api/oauth/authorize"));
-	check("default open button reads 'Open sign-in page'", (await evalJs(`document.getElementById('login-open').textContent`)) === "Open sign-in page");
-	check("private-window button reads 'Private window'", (await evalJs(`document.getElementById('login-private')?.textContent`)) === "Private window");
+	const openLabels = () => evalJs(`[document.getElementById('login-open').textContent, document.getElementById('login-private').textContent]`);
+	check("open buttons are named after the browser", JSON.stringify(await openLabels()) === '["Open in Chrome","Open in Chrome incognito"]', JSON.stringify(await openLabels()));
 	await evalJs(`document.getElementById('login-private').click()`);
-	await waitFor(`document.getElementById('login-private').textContent.startsWith('Opened in ')`, "private window to open");
-	check("private open reports the browser", true);
+	await waitFor(`document.getElementById('login-msg').textContent.startsWith('Opened in Chrome incognito')`, "private window to open");
+	check("private open says where it opened", true);
+	await evalJs(`document.getElementById('login-open').click()`);
+	await waitFor(`/^Opened in Chrome\\. /.test(document.getElementById('login-msg').textContent)`, "normal window to open");
+	check("the two buttons keep different names after clicks", JSON.stringify(await openLabels()) === '["Open in Chrome","Open in Chrome incognito"]', JSON.stringify(await openLabels()));
 	await evalJs(`document.getElementById('login-cancel').click()`);
 	await waitFor(`document.getElementById('login-msg').textContent.includes('cancelled')`, "sign-in to cancel");
 	check("sign-in cancels", true);
@@ -308,8 +312,9 @@ try {
 ` });
 	// A hash-only URL change would be a same-document navigation, so go through
 	// about:blank to get a fresh document for the stub to apply to.
+	const blank = cdp.once("Page.loadEventFired"); // listen first: about:blank can finish loading before navigate returns
 	await cdp.send("Page.navigate", { url: "about:blank" });
-	await cdp.once("Page.loadEventFired");
+	await blank;
 	const loadedEmpty = cdp.once("Page.loadEventFired");
 	await cdp.send("Page.navigate", { url: `http://127.0.0.1:${APP_PORT}/#accounts&empty=1` });
 	await loadedEmpty;

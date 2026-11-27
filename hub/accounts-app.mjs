@@ -168,13 +168,20 @@ function readHistory() {
 }
 
 /* ---------------- sign-in of a new account ---------------- */
-let login = null; // { proc, folder, url, state, message, output }
+let login = null; // { proc, folder, url, state, message, cli }
+// The sign-in CLI needs ~2.5 s to print its link (1.1 s of that is loading its
+// 15 MB bundle). The Add account tab starts one ahead of time ("standby"), so
+// Start sign-in can open the page at once. A standby that isn't used within
+// WARM_MAX_MS is stopped and its empty folder removed.
+let standby = null;
+const WARM_MAX_MS = 5 * 60_000;
 
-function startLogin() {
-	if (login?.state === "waiting") return login;
+/** Start `zcode login zai` in a fresh acct-* folder; cli.url fills in once the CLI prints it. */
+function spawnLoginCli() {
 	const table = builtinTable();
 	const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-	const folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}`);
+	let folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}`);
+	for (let n = 2; existsSync(folder); n++) folder = path.join(ACCOUNTS_ROOT, `acct-${stamp}-${n}`);
 	mkdirSync(folder, { recursive: true });
 	const env = { ...process.env, ZCODE_DATA_BASE_DIR: folder, BROWSER: "none" };
 	delete env.ZCODE_HOME;
@@ -185,37 +192,75 @@ function startLogin() {
 	// --no-browser: the CLI's own browser launch goes through the Windows shell,
 	// which cuts the authorize URL at its first "&" (the user saw a "Field
 	// required: response_type, redirect_uri, state" page). The app opens the full
-	// URL itself instead (openPrivateWindow, argument array, no shell).
+	// URL itself instead (argument array, no shell).
 	const proc = spawn(process.execPath, ["--import", "file:///" + KEYRING_HOOK.replace(/\\/g, "/"), ZCODE_BIN, "login", "zai", "--no-browser"], {
 		env,
 		windowsHide: true,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const session = { proc, folder, url: null, state: "waiting", message: "Starting sign-in…", output: "" };
-	login = session;
+	const cli = { proc, folder, url: null, output: "", startedAt: Date.now(), onUrl: null, adopted: false };
 	const onData = (chunk) => {
-		session.output += chunk.toString();
-		const flat = session.output.replace(/\r?\n(?=[^\s])/g, (m, off) => (/https?:\/\/\S*$/.test(session.output.slice(0, off)) ? "" : m));
+		cli.output += chunk.toString();
+		const flat = cli.output.replace(/\r?\n(?=[^\s])/g, (m, off) => (/https?:\/\/\S*$/.test(cli.output.slice(0, off)) ? "" : m));
 		const m = flat.match(/https:\/\/chat\.z\.ai\/api\/oauth\/authorize\?\S+/);
-		if (m && !session.url) {
-			session.url = m[0];
-			// Open it for the user once (this block runs once per session); the
-			// copy-link flow stays as the fallback when there's no handler.
-			try {
-				openDefaultBrowser();
-				session.message = "Opened the sign-in page in your browser. Sign in with the account you want to add — use the private-window button if that browser is already signed in to it.";
-			} catch {
-				session.message = "Couldn't open a browser — copy the sign-in link and sign in with the account you want to add.";
-			}
+		if (m && !cli.url) {
+			cli.url = m[0];
+			cli.onUrl?.();
 		}
 	};
 	proc.stdout.on("data", onData);
 	proc.stderr.on("data", onData);
+	proc.on("exit", () => {
+		if (cli.adopted) return;
+		if (standby === cli) standby = null;
+		cleanupFolder(folder);
+	});
+	return cli;
+}
+
+function dropStandby() {
+	const s = standby;
+	standby = null;
+	if (!s) return;
+	try {
+		s.proc.kill();
+	} catch {}
+}
+
+/** Called when the Add account tab opens: have a sign-in link ready before the click. */
+function warmLogin() {
+	if (login?.state === "waiting") return;
+	if (standby && Date.now() - standby.startedAt < WARM_MAX_MS && standby.proc.exitCode === null) return;
+	dropStandby();
+	standby = spawnLoginCli();
+}
+
+function startLogin() {
+	if (login?.state === "waiting") return login;
+	let cli = standby && Date.now() - standby.startedAt < WARM_MAX_MS && standby.proc.exitCode === null ? standby : null;
+	if (!cli) dropStandby();
+	standby = null;
+	cli ??= spawnLoginCli();
+	cli.adopted = true;
+	const { proc, folder } = cli;
+	const session = { proc, folder, cli, url: null, state: "waiting", message: "Starting sign-in…" };
+	login = session;
+	const onUrl = () => {
+		session.url = cli.url;
+		// Open it once; the buttons and Copy link stay as the fallback.
+		try {
+			openInBrowser("default");
+		} catch {
+			session.message = "Couldn't open a browser. Copy the link and sign in with the account you want to add.";
+		}
+	};
+	if (cli.url) onUrl();
+	else cli.onUrl = onUrl;
 	proc.on("exit", async (code) => {
 		if (session.state !== "waiting") return;
 		if (code !== 0) {
 			session.state = "failed";
-			session.message = (session.output.match(/Error:.*$/m)?.[0] ?? "Sign-in did not complete.").slice(0, 300);
+			session.message = (cli.output.match(/Error:.*$/m)?.[0] ?? "Sign-in did not complete.").slice(0, 300);
 			cleanupFolder(folder);
 			return;
 		}
@@ -314,7 +359,7 @@ async function disconnect(key) {
 
 async function removeAccount(key) {
 	const a = await findAccount(key);
-	disconnectAccount(a, { force: true });
+	disconnectAccount(a);
 	if (a.isMain) {
 		// Signing out leaves ~/.zcode itself alone — the ZCode app's own config
 		// (skills, provider runtime, settings) lives there. Without credentials
@@ -331,29 +376,65 @@ async function removeAccount(key) {
 	cache = null;
 }
 
-/** Open the sign-in link in a private browser window (Chrome incognito, else Edge InPrivate). */
-function openPrivateWindow() {
-	if (login?.state !== "waiting" || !login.url) throw new Error("No sign-in link yet");
-	const local = process.env.LOCALAPPDATA ?? "";
-	const browsers = [
-		["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "--incognito"],
-		["C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", "--incognito"],
-		[path.join(local, "Google", "Chrome", "Application", "chrome.exe"), "--incognito"],
-		["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "--inprivate"],
-		["C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "--inprivate"],
-	];
-	const found = browsers.find(([exe]) => existsSync(exe));
-	if (!found) throw new Error("Chrome or Edge not found — copy the link instead");
-	// Argument array, no shell: the URL reaches the browser intact.
-	spawn(found[0], [found[1], login.url], { detached: true, stdio: "ignore" }).unref();
-	return path.basename(found[0], ".exe");
+/* Default browser, read once from the https handler Windows has on file. */
+const BROWSERS = {
+	"chrome.exe": { name: "Chrome", flag: "--incognito", privateName: "Chrome incognito" },
+	"msedge.exe": { name: "Edge", flag: "--inprivate", privateName: "Edge InPrivate" },
+	"firefox.exe": { name: "Firefox", flag: "-private-window", privateName: "a Firefox private window" },
+	"brave.exe": { name: "Brave", flag: "--incognito", privateName: "a Brave private window" },
+	"vivaldi.exe": { name: "Vivaldi", flag: "--incognito", privateName: "a Vivaldi private window" },
+	"opera.exe": { name: "Opera", flag: "--private", privateName: "an Opera private window" },
+};
+// Where browsers install, in the order used when the default isn't a browser itself (a picker app like BrowserPicker).
+const INSTALLED = [
+	"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+	"C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+	path.join(process.env.LOCALAPPDATA ?? "", "Google", "Chrome", "Application", "chrome.exe"),
+	"C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+	"C:\\Program Files\\Mozilla Firefox\\firefox.exe",
+	"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+	"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+];
+let browserInfo = null; // { name, privateName, exe, flag }
+
+function regValue(key, name) {
+	return new Promise((resolve) => {
+		const args = name ? ["query", key, "/v", name] : ["query", key, "/ve"];
+		execFile("reg.exe", args, { windowsHide: true, timeout: 5000 }, (err, out) => {
+			const m = !err && String(out).match(/REG_(?:EXPAND_)?SZ\s+(.*)/);
+			resolve(m ? m[1].trim() : null);
+		});
+	});
 }
 
-/** Open the sign-in link in whatever browser is the Windows default (rundll32, argument array — see startLogin for why no shell). */
-function openDefaultBrowser() {
+async function detectBrowser() {
+	const progId = await regValue("HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "ProgId");
+	const command = progId ? await regValue(`HKCR\\${progId}\\shell\\open\\command`) : null;
+	const exe = command?.match(/^"([^"]+)"|^(\S+)/)?.slice(1).find(Boolean) ?? null;
+	const known = exe && BROWSERS[path.basename(exe).toLowerCase()];
+	if (known && existsSync(exe)) return { ...known, exe };
+	const installed = INSTALLED.find(existsSync);
+	if (installed) return { ...BROWSERS[path.basename(installed).toLowerCase()], exe: installed };
+	return { name: "your browser", privateName: null, exe: null, flag: null };
+}
+
+const browserLabels = () => (browserInfo ? { name: browserInfo.name, privateName: browserInfo.privateName } : null);
+
+/** Open the sign-in link in the default browser, normal or private. Argument arrays, no shell (see spawnLoginCli). */
+function openInBrowser(mode) {
 	if (login?.state !== "waiting" || !login.url) throw new Error("No sign-in link yet");
-	spawn("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url], { detached: true, stdio: "ignore" }).unref();
-	return "default browser";
+	const b = browserInfo ?? { name: "your browser" };
+	if (mode === "private") {
+		if (!b.exe || !b.privateName) throw new Error("No private window available. Copy the link instead.");
+		spawn(b.exe, [b.flag, login.url], { detached: true, stdio: "ignore" }).unref();
+		login.message = `Opened in ${b.privateName}. Sign in there with the account you want to add.`;
+	} else {
+		// The named browser directly; rundll32 (the Windows default handler) only when none was found.
+		if (b.exe) spawn(b.exe, [login.url], { detached: true, stdio: "ignore" }).unref();
+		else spawn("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url], { detached: true, stdio: "ignore" }).unref();
+		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use the private button.`;
+	}
+	return mode;
 }
 
 function cancelLogin() {
@@ -370,6 +451,7 @@ function cancelLogin() {
 /* ---------------- demo mode (ZCA_DEMO=1) ---------------- */
 let demo = null;
 const DEMO_LOGIN_URL = "https://chat.z.ai/api/oauth/authorize?client_id=demo&redirect_uri=https://zcode.z.ai/api/v1/oauth/cli/callback/zai&state=demo&response_type=code";
+const DEMO_BROWSER = { name: "Chrome", privateName: "Chrome incognito" };
 function demoApi(req, res, url) {
 	demo ??= { ...demoState(), login: { state: "idle" }, labels: {} }; // nicknames stay in memory here
 	const key = url.searchParams.get("key") ?? "";
@@ -399,8 +481,9 @@ function demoApi(req, res, url) {
 		demo.accounts = demo.accounts.filter((a) => a !== acct);
 		return json(res, 200, { ok: true });
 	}
+	if (p === "/api/login/warm" && post) return json(res, 200, { ok: true, browser: DEMO_BROWSER });
 	if (p === "/api/login/start" && post) {
-		demo.login = { state: "waiting", message: "Opened the sign-in page in your browser. Sign in with the account you want to add — use the private-window button if that browser is already signed in to it.", url: DEMO_LOGIN_URL };
+		demo.login = { state: "waiting", message: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the private button.", url: DEMO_LOGIN_URL, browser: DEMO_BROWSER };
 		// Simulate the user finishing sign-in after 6 s.
 		setTimeout(() => {
 			if (demo.login.state !== "waiting") return;
@@ -412,7 +495,15 @@ function demoApi(req, res, url) {
 		return json(res, 200, demo.login);
 	}
 	if (p === "/api/login/status") return json(res, 200, demo.login);
-	if (p === "/api/login/open" && post) return json(res, 200, { browser: url.searchParams.get("mode") === "default" ? "default browser (demo — nothing opened)" : "chrome (demo — nothing opened)" });
+	if (p === "/api/login/open" && post) {
+		// Nothing really opens in demo mode; the message is what a real open would say.
+		if (demo.login.state === "waiting") {
+			demo.login.message = url.searchParams.get("mode") === "private"
+				? "Opened in Chrome incognito. Sign in there with the account you want to add."
+				: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the private button.";
+		}
+		return json(res, 200, demo.login);
+	}
 	if (p === "/api/login/cancel" && post) {
 		demo.login = { state: "cancelled", message: "Sign-in cancelled." };
 		return json(res, 200, demo.login);
@@ -489,15 +580,20 @@ const server = http.createServer(async (req, res) => {
 			await removeAccount(key);
 			return json(res, 200, { ok: true });
 		}
+		if (url.pathname === "/api/login/warm" && req.method === "POST") {
+			warmLogin();
+			return json(res, 200, { ok: true, browser: browserLabels() });
+		}
 		if (url.pathname === "/api/login/start" && req.method === "POST") {
 			const s = startLogin();
-			return json(res, 200, { state: s.state, message: s.message, url: s.url });
+			return json(res, 200, { state: s.state, message: s.message, url: s.url, browser: browserLabels() });
 		}
 		if (url.pathname === "/api/login/status") {
-			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url } : { state: "idle" });
+			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url, browser: browserLabels() } : { state: "idle", browser: browserLabels() });
 		}
 		if (url.pathname === "/api/login/open" && req.method === "POST") {
-			return json(res, 200, { browser: url.searchParams.get("mode") === "default" ? openDefaultBrowser() : openPrivateWindow() });
+			openInBrowser(url.searchParams.get("mode") === "private" ? "private" : "default");
+			return json(res, 200, { state: login.state, message: login.message, url: login.url, browser: browserLabels() });
 		}
 		if (url.pathname === "/api/login/cancel" && req.method === "POST") {
 			cancelLogin();
@@ -535,6 +631,9 @@ function openWindow() {
 	}
 }
 
+// A standby sign-in must not outlive the app (its empty folder is swept on the next start anyway).
+process.on("exit", dropStandby);
+
 server.on("error", (e) => {
 	if (e.code === "EADDRINUSE") {
 		// Already running: just bring up another window on it.
@@ -547,9 +646,13 @@ server.on("error", (e) => {
 });
 server.listen(PORT, "127.0.0.1", () => {
 	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
-	if (!DEMO) sweepAbandonedSignIns();
+	if (!DEMO) {
+		sweepAbandonedSignIns();
+		detectBrowser().then((b) => (browserInfo = b));
+	}
 	if (!process.argv.includes("--no-open")) openWindow();
 	setInterval(() => {
+		if (standby && Date.now() - standby.startedAt > WARM_MAX_MS) dropStandby();
 		if (Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);
 	}, 15_000).unref();
 });

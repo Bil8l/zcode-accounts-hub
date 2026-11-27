@@ -15,7 +15,8 @@ import { copyFileSync, existsSync, readFileSync, renameSync, statSync, writeFile
 import os from "node:os";
 import path from "node:path";
 
-export const T3_SETTINGS = path.join(os.homedir(), ".t3", "userdata", "settings.json");
+// ZCA_T3_SETTINGS points the tests at a throwaway copy; never set it in normal use.
+export const T3_SETTINGS = process.env.ZCA_T3_SETTINGS || path.join(os.homedir(), ".t3", "userdata", "settings.json");
 const BACKUP = T3_SETTINGS + ".zcode-accounts.bak";
 const ID_PREFIX = "zcodeAcct_";
 
@@ -37,7 +38,23 @@ function readSettings() {
 	return { json: JSON.parse(text), mtimeMs: statSync(T3_SETTINGS).mtimeMs };
 }
 
-/** Which T3 provider (if any) runs each account. Main = a ZCode bridge with no ZCODE_HOME, or one pointed at ~/.zcode. */
+/**
+ * Every ZCode bridge in T3's settings that runs this account. For ~/.zcode
+ * that includes T3 Code's built-in "ZCode" provider, which sets no ZCODE_HOME.
+ */
+function bridgesFor(account, instances) {
+	return Object.entries(instances).filter(([, inst]) => {
+		if (!isZcodeBridge(inst)) return false;
+		const home = envValue(inst, "ZCODE_HOME");
+		return account.isMain ? !home || norm(home) === norm(account.tree) : norm(home) === norm(account.tree);
+	});
+}
+
+/**
+ * Which T3 provider (if any) runs each account. A provider this app made wins.
+ * A built-in one counts only while it is on: Disconnect turns it off rather
+ * than deleting something the user set up by hand.
+ */
 export function t3Status(accounts) {
 	if (!existsSync(T3_SETTINGS)) return {};
 	let instances = {};
@@ -48,11 +65,8 @@ export function t3Status(accounts) {
 	}
 	const out = {};
 	for (const a of accounts) {
-		const match = Object.entries(instances).find(([, inst]) => {
-			if (!isZcodeBridge(inst)) return false;
-			const home = envValue(inst, "ZCODE_HOME");
-			return a.isMain ? !home || norm(home) === norm(a.tree) : norm(home) === norm(a.tree);
-		});
+		const all = bridgesFor(a, instances);
+		const match = all.find(([id]) => id.startsWith(ID_PREFIX)) ?? all.find(([, inst]) => inst.enabled !== false);
 		out[a.key] = match
 			? { connected: true, instanceId: match[0], displayName: match[1].displayName ?? match[0], enabled: match[1].enabled !== false, ours: match[0].startsWith(ID_PREFIX) }
 			: { connected: false };
@@ -72,11 +86,17 @@ function writeSettings(mutate) {
 	renameSync(tmp, T3_SETTINGS);
 }
 
-/** Add (or re-enable) the provider for one account. The main tree connects like any other, with ZCODE_HOME at ~/.zcode. */
+/**
+ * Add (or re-enable) this app's provider for one account. ~/.zcode connects
+ * like any other folder, with ZCODE_HOME set. Any other bridge on the same
+ * account (T3 Code's built-in "ZCode") is turned off in the same write, so
+ * one account never shows up as two providers.
+ */
 export function connectAccount(account, { displayName, bridge, zcodeBin }) {
 	const id = instanceIdFor(account.key);
 	writeSettings((json) => {
 		json.providerInstances ??= {};
+		for (const [otherId, inst] of bridgesFor(account, json.providerInstances)) if (otherId !== id) inst.enabled = false;
 		json.providerInstances[id] = {
 			driver: "acpRegistry",
 			displayName,
@@ -91,15 +111,24 @@ export function connectAccount(account, { displayName, bridge, zcodeBin }) {
 	return id;
 }
 
-/** Remove the provider that runs this account (only ones this app created, unless force). */
-export function disconnectAccount(account, { force = false } = {}) {
+/**
+ * Take this account out of T3 Code. Providers this app made are deleted; a
+ * provider the user set up by hand (the built-in "ZCode") is only turned off,
+ * so it can be turned back on in T3 Code's settings.
+ */
+export function disconnectAccount(account) {
 	const st = t3Status([account])[account.key];
 	if (!st?.connected) return false;
-	if (!st.ours && !force) throw new Error(`"${st.displayName}" was added by hand — remove it in T3 Code settings`);
 	writeSettings((json) => {
-		delete json.providerInstances[st.instanceId];
-		if (Array.isArray(json.favorites)) json.favorites = json.favorites.filter((f) => f?.provider !== st.instanceId);
-		if (json.providerModelPreferences) delete json.providerModelPreferences[st.instanceId];
+		for (const [id, inst] of bridgesFor(account, json.providerInstances ?? {})) {
+			if (!id.startsWith(ID_PREFIX)) {
+				inst.enabled = false;
+				continue;
+			}
+			delete json.providerInstances[id];
+			if (Array.isArray(json.favorites)) json.favorites = json.favorites.filter((f) => f?.provider !== id);
+			if (json.providerModelPreferences) delete json.providerModelPreferences[id];
+		}
 	});
 	return true;
 }

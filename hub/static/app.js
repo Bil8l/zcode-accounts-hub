@@ -132,11 +132,11 @@ function t3Text(a) {
 }
 /** Whether this account can be its own T3 Code provider (not a duplicate or one without a sign-in). */
 const canConnect = (a) => !!a.user?.id && !a.duplicateOf && a.error !== "signed_out" && a.error !== "not_signed_in";
-/** The one T3 Code action this account allows, if any. */
+/** The one T3 Code action this account allows, if any. Every account gets the same buttons, whoever set up its provider. */
 function t3Button(a) {
 	if (!canConnect(a)) return "";
 	if (!a.t3?.connected) return `<button class="btn btn-primary" type="button" data-act="connect" data-key="${esc(a.key)}">Connect to T3 Code</button>`;
-	return a.t3.ours ? `<button class="btn" type="button" data-act="disconnect" data-key="${esc(a.key)}">Disconnect</button>` : "";
+	return `<button class="btn" type="button" data-act="disconnect" data-key="${esc(a.key)}">Disconnect</button>`;
 }
 // Remove is on every account; the two-step confirm guards the click.
 const removeButton = (a) => `<button class="btn btn-danger" type="button" data-act="remove" data-key="${esc(a.key)}">Remove</button>`;
@@ -764,6 +764,7 @@ function showTab(name) {
 	for (const t of TABS) $("tab-" + t).hidden = t !== name;
 	try { localStorage.setItem("tab", name); } catch {}
 	if (name === "accounts") fitCharts(); // charts in a hidden tab have no width yet
+	if (name === "add") warmLogin();
 }
 function onTabKey(e) {
 	if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
@@ -790,24 +791,39 @@ function showLogin(s) {
 	$("login-linkbox").hidden = !(waiting && s.url);
 	$("login-cancel").hidden = !waiting;
 	$("login-start").disabled = waiting;
-	if (waiting && was !== "waiting") {
-		$("login-open").textContent = "Open sign-in page";
-		$("login-private").textContent = "Private window";
-	}
+	setBrowserLabels(s.browser);
 }
-function stopLoginPolling() { clearInterval(loginTimer); loginTimer = null; }
+/** The two open buttons are named after the default browser and keep their names after a click; the message line says what happened. */
+function setBrowserLabels(b) {
+	if (!b) return;
+	$("login-open").textContent = `Open in ${b.name}`;
+	$("login-private").textContent = b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "Private window";
+	$("login-private").hidden = !b.privateName;
+}
+/** Opening the tab starts the sign-in tool in the background, so Start sign-in has its link ready (the tool needs ~2.5 s). */
+function warmLogin() {
+	if (state.login.state === "waiting") return;
+	api("/api/login/warm", { method: "POST" }).then((r) => setBrowserLabels(r?.browser)).catch(() => {});
+}
+function stopLoginPolling() { clearTimeout(loginTimer); loginTimer = null; }
 function pollLogin() {
 	if (loginTimer) return;
-	loginTimer = setInterval(async () => {
+	// Fast until the link shows (so it appears the moment the tool prints it), then relaxed while the user signs in.
+	const next = () => (loginTimer = setTimeout(tick, state.login.url ? 1500 : 250));
+	const tick = async () => {
 		const s = await api("/api/login/status").catch(() => null);
+		if (!loginTimer) return; // cancelled meanwhile
 		if (!s?.state) { stopLoginPolling(); return showLogin({ state: "failed", message: "Can't reach the app — close and reopen it." }); }
 		const was = state.login.state;
 		showLogin(s);
 		if (s.state !== "waiting") {
 			stopLoginPolling();
 			if (s.state === "done" && was !== "done") load(true);
+			return;
 		}
-	}, 1500);
+		next();
+	};
+	next();
 }
 async function startLogin() {
 	const s = await api("/api/login/start", { method: "POST" }).catch(() => null);
@@ -819,15 +835,16 @@ $("login-cancel").onclick = async () => {
 	stopLoginPolling();
 	await api("/api/login/cancel", { method: "POST" }).catch(() => null);
 	showLogin((await api("/api/login/status").catch(() => null)) ?? { state: "cancelled", message: "Sign-in cancelled." });
+	warmLogin(); // ready for the next try
 };
 // The server opens the page itself once the link is ready; these buttons re-open it.
-async function openLogin(mode, btn) {
-	const r = await api(`/api/login/open?mode=${mode}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
-	if (r.error) return alert(r.error);
-	btn.textContent = `Opened in ${r.browser} — sign in there`;
+async function openLogin(mode) {
+	const r = await api(`/api/login/open?mode=${mode}`, { method: "POST" }).catch((err) => ({ error: String(err?.message ?? err) }));
+	if (r?.error) return alert(r.error);
+	showLogin(r);
 }
-$("login-open").onclick = () => openLogin("default", $("login-open"));
-$("login-private").onclick = () => openLogin("private", $("login-private"));
+$("login-open").onclick = () => openLogin("default");
+$("login-private").onclick = () => openLogin("private");
 $("login-copy").onclick = () => copyText($("login-url").textContent, $("login-copy"), "Copy link");
 
 /* ---------- boot ---------- */
