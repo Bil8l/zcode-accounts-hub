@@ -165,7 +165,11 @@ function startLogin() {
 		env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = table.file;
 		env.ZCODE_APP_VERSION = table.version;
 	}
-	const proc = spawn(process.execPath, ["--import", "file:///" + KEYRING_HOOK.replace(/\\/g, "/"), ZCODE_BIN, "login", "zai"], {
+	// --no-browser: the CLI's own browser launch goes through the Windows shell,
+	// which cuts the authorize URL at its first "&" (the user saw a "Field
+	// required: response_type, redirect_uri, state" page). The app opens the full
+	// URL itself instead (openPrivateWindow, argument array, no shell).
+	const proc = spawn(process.execPath, ["--import", "file:///" + KEYRING_HOOK.replace(/\\/g, "/"), ZCODE_BIN, "login", "zai", "--no-browser"], {
 		env,
 		windowsHide: true,
 		stdio: ["ignore", "pipe", "pipe"],
@@ -280,6 +284,24 @@ async function removeAccount(key) {
 	cache = null;
 }
 
+/** Open the sign-in link in a private browser window (Chrome incognito, else Edge InPrivate). */
+function openPrivateWindow() {
+	if (login?.state !== "waiting" || !login.url) throw new Error("No sign-in link yet");
+	const local = process.env.LOCALAPPDATA ?? "";
+	const browsers = [
+		["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "--incognito"],
+		["C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", "--incognito"],
+		[path.join(local, "Google", "Chrome", "Application", "chrome.exe"), "--incognito"],
+		["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "--inprivate"],
+		["C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "--inprivate"],
+	];
+	const found = browsers.find(([exe]) => existsSync(exe));
+	if (!found) throw new Error("Chrome or Edge not found — copy the link instead");
+	// Argument array, no shell: the URL reaches the browser intact.
+	spawn(found[0], [found[1], login.url], { detached: true, stdio: "ignore" }).unref();
+	return path.basename(found[0], ".exe");
+}
+
 function cancelLogin() {
 	if (login?.state === "waiting") {
 		login.state = "cancelled";
@@ -341,6 +363,9 @@ const server = http.createServer(async (req, res) => {
 		if (url.pathname === "/api/login/status") {
 			return json(res, 200, login ? { state: login.state, message: login.message, url: login.url } : { state: "idle" });
 		}
+		if (url.pathname === "/api/login/open" && req.method === "POST") {
+			return json(res, 200, { browser: openPrivateWindow() });
+		}
 		if (url.pathname === "/api/login/cancel" && req.method === "POST") {
 			cancelLogin();
 			return json(res, 200, { state: login?.state ?? "idle" });
@@ -351,6 +376,20 @@ const server = http.createServer(async (req, res) => {
 		return json(res, 500, { error: String(e?.message ?? e) });
 	}
 });
+
+/** Remove sign-in folders abandoned by an earlier run (app closed mid sign-in): acct-* with no credentials. */
+function sweepAbandonedSignIns() {
+	let names = [];
+	try {
+		names = readdirSync(ACCOUNTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith("acct-")).map((d) => d.name);
+	} catch {}
+	for (const name of names) {
+		const folder = path.join(ACCOUNTS_ROOT, name);
+		if (existsSync(path.join(folder, ".zcode", "v2", "credentials.json"))) continue;
+		cleanupFolder(folder);
+		logAction(`sweep       ${name} (sign-in never finished)`);
+	}
+}
 
 function openWindow() {
 	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
@@ -375,6 +414,7 @@ server.on("error", (e) => {
 });
 server.listen(PORT, "127.0.0.1", () => {
 	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/`);
+	sweepAbandonedSignIns();
 	if (!process.argv.includes("--no-open")) openWindow();
 	setInterval(() => {
 		if (Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);

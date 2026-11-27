@@ -104,9 +104,12 @@
   </div>
   <div class="card" id="login-panel" hidden>
     <div class="status" id="login-msg"></div>
-    <div class="linkbox" id="login-linkbox" hidden>
-      <code id="login-url"></code>
-      <button class="copy" id="login-copy">Copy link</button>
+    <div id="login-linkbox" hidden>
+      <div class="row"><button class="primary" id="login-open">Open in private window</button></div>
+      <div class="linkbox">
+        <code id="login-url"></code>
+        <button class="copy" id="login-copy">Copy link</button>
+      </div>
     </div>
   </div>
   <p class="hint">Each account keeps its own sign-in in its own folder. Your subagents, skills, MCP servers and plugins are shared with every account automatically.</p>
@@ -291,10 +294,15 @@ function showLogin(s) {
   if (!waiting && loginTimer) { clearInterval(loginTimer); loginTimer = null; if (s?.state === "done") load(true); }
 }
 $("login-start").onclick = async () => {
+  $("login-open").textContent = "Open in private window";
   showLogin(await api("/api/login/start", { method: "POST" }));
   loginTimer ??= setInterval(async () => showLogin(await api("/api/login/status")), 1500);
 };
 $("login-cancel").onclick = async () => { await api("/api/login/cancel", { method: "POST" }); showLogin(await api("/api/login/status")); };
+$("login-open").onclick = async () => {
+  const r = await api("/api/login/open", { method: "POST" });
+  if (r.error) alert(r.error); else $("login-open").textContent = `Opened in ${r.browser} — sign in there`;
+};
 $("login-copy").onclick = async () => { await navigator.clipboard.writeText($("login-url").textContent); $("login-copy").textContent = "Copied"; setTimeout(() => $("login-copy").textContent = "Copy link", 1400); };
 
 /* ---------- tabs + loading ---------- */
