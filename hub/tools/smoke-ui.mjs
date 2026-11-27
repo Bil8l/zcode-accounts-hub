@@ -317,6 +317,7 @@ try {
 	await waitFor(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="300"]').getAttribute('aria-pressed') === 'true'`, "saved settings after reload");
 	check("settings survive a reload", true);
 	await evalJs(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="60"]').click()`);
+	await waitFor(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="60"]').getAttribute('aria-pressed') === 'true'`, "refresh back to 1 min");
 	await evalJs(`document.querySelector('#settings-form [data-set="autoConnect"]').click()`);
 	await waitFor(`document.querySelector('[data-set="autoConnect"]').checked`, "autoConnect back on");
 	await evalJs(`document.getElementById('settings-btn').click()`);
