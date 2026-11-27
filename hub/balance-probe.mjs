@@ -1,5 +1,5 @@
 /**
- * balance-probe.mjs — prints ONE JSON line describing one ZCode account:
+ * balance-probe.mjs: prints ONE JSON line describing one ZCode account:
  * who is signed in and every plan balance Z.AI reports for it.
  *
  * Run once per account with ZCODE_HOME=<account tree> (unset = main ~/.zcode).
