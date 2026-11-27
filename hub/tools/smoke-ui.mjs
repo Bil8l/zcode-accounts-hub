@@ -5,7 +5,7 @@
  *
  *   forecast lines (expanded + collapsed hint) · sort & filter (+ persistence)
  *   chart range switch + keyboard readout · nicknames (set / show / clear /
- *   connect-tab provider name / T3 status) · refresh countdown (ticks, resets)
+ *   connect-tab provider name / T3 status) · settings (gear, save, reload)
  *   expand/collapse · connect · disconnect · two-step remove · sign-in
  *   start/cancel · open-in-browser buttons · empty state · copy buttons ·
  *   zero console errors
@@ -252,19 +252,33 @@ try {
 	await waitFor(`document.querySelector('[data-acct="acct-demo-low"] .row-name span')?.textContent === 'Mira Low'`, "original name to come back");
 	check("clearing the nickname restores the original name", true);
 
-	/* 5. refresh countdown */
-	const cd0 = await evalJs(`document.getElementById('countdown').textContent`);
-	check("countdown reads 'next refresh in N s'", /^next refresh in \d+ s$/.test(cd0), JSON.stringify(cd0));
-	await sleep(2200);
-	const cd1 = await evalJs(`document.getElementById('countdown').textContent`);
-	const n0 = Number(cd0.match(/\d+/)?.[0]), n1 = Number(cd1.match(/\d+/)?.[0]);
-	check("countdown ticks down", n1 < n0, `${cd0} -> ${cd1}`);
+	/* 5. settings (gear button; the countdown is gone) */
+	check("no refresh countdown on the main page", await evalJs(`!document.getElementById('countdown') && !/next refresh/.test(document.querySelector('.topbar').textContent)`));
+	await evalJs(`document.getElementById('settings-btn').click()`);
+	check("gear opens Settings and shows as pressed", await evalJs(`!document.getElementById('tab-settings').hidden && document.getElementById('tab-accounts').hidden && document.getElementById('settings-btn').getAttribute('aria-pressed') === 'true'`));
+	check("no tab reads as selected while Settings is open", await evalJs(`![...document.querySelectorAll('.tab')].some(t => t.getAttribute('aria-selected') === 'true')`));
+	const pressedSet = (k) => evalJs(`[...document.querySelectorAll('#settings-form [data-set="${k}"][aria-pressed="true"]')].map(b => b.dataset.val).join()`);
+	check("defaults: keep in tray, refresh every 1 min, Low below 20%", (await pressedSet("closeToTray")) === "true" && (await pressedSet("refreshSec")) === "60" && (await pressedSet("lowPct")) === "20", [await pressedSet("closeToTray"), await pressedSet("refreshSec"), await pressedSet("lowPct")].join(" / "));
+	check("defaults: Start with Windows off, Connect new accounts on", await evalJs(`!document.querySelector('[data-set="startWithWindows"]').checked && document.querySelector('[data-set="autoConnect"]').checked`));
+	await evalJs(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="300"]').click()`);
+	await waitFor(`document.getElementById('settings-status').textContent === 'Saved.'`, "the refresh setting to save");
+	check("choosing 5 min saves and shows as pressed", (await pressedSet("refreshSec")) === "300");
+	await evalJs(`document.querySelector('#settings-form [data-set="autoConnect"]').click()`);
+	await waitFor(`document.getElementById('settings-status').textContent === 'Saved.'`, "the checkbox to save");
+	const saved = await evalJs(`fetch('/api/settings', { headers: { 'x-app-token': window.ZCA_TOKEN } }).then(r => r.json())`);
+	check("the server keeps the settings", saved.refreshSec === 300 && saved.autoConnect === false, JSON.stringify(saved));
+	await navigate(); // lands on #accounts
+	await evalJs(`document.getElementById('settings-btn').click()`);
+	await waitFor(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="300"]').getAttribute('aria-pressed') === 'true'`, "saved settings after reload");
+	check("settings survive a reload", true);
+	await evalJs(`document.querySelector('#settings-form [data-set="refreshSec"][data-val="60"]').click()`);
+	await evalJs(`document.querySelector('#settings-form [data-set="autoConnect"]').click()`);
+	await waitFor(`document.querySelector('[data-set="autoConnect"]').checked`, "autoConnect back on");
+	await evalJs(`document.getElementById('settings-btn').click()`);
+	check("gear again goes back to the last tab", await evalJs(`!document.getElementById('tab-accounts').hidden && document.getElementById('settings-btn').getAttribute('aria-pressed') === 'false'`));
 	await evalJs(`document.getElementById('refresh').click()`);
-	const busy = await evalJs(`document.getElementById('countdown').textContent`);
-	check("countdown shows 'refreshing…' during the load", busy === "refreshing…" || /^next refresh in \d+ s$/.test(busy), JSON.stringify(busy));
 	await waitFor(`!document.getElementById('refresh').disabled`, "manual refresh to finish", 15_000);
-	const cd2 = await evalJs(`document.getElementById('countdown').textContent`);
-	check("countdown resets after a manual refresh", /^next refresh in (5\d|60) s$/.test(cd2), JSON.stringify(cd2));
+	check("manual refresh still works", true);
 
 	/* 6. existing flows */
 	// main may still be open from the chart tests — collapse it first so the cycle below starts closed

@@ -9,10 +9,9 @@
  * Structure: one `state` object; render functions that return an HTML string
  * per section; and keyed lists that replace only the rows whose HTML changed,
  * so a focused row, an armed Remove button or an open <details> survive the
- * 60 s refresh. Relative times ("refills in 3h 12m") live in [data-in]
- * elements that a clock tick updates without re-rendering. A 1 s tick also
- * runs the refresh countdown and triggers the automatic refresh itself, so
- * the two can never disagree. The API token is injected by the server into
+ * automatic refresh. Relative times ("refills in 3h 12m") live in [data-in]
+ * elements that a clock tick updates without re-rendering. The server sets the
+ * refresh pace (Settings); see load(). The API token is injected by the server into
  * window.ZCA_TOKEN; forecast math comes from forecast.js (zcaForecast).
  *
  * Screenshot hooks, read once from the URL hash and never stored:
@@ -28,8 +27,7 @@
 const TOKEN = window.ZCA_TOKEN;
 const $ = (id) => document.getElementById(id);
 const api = (p, opts = {}) => fetch(p, { ...opts, headers: { "x-app-token": TOKEN } }).then((r) => r.json());
-const TABS = ["accounts", "add", "connect"];
-const REFRESH_MS = 60_000;
+const TABS = ["accounts", "add", "connect", "settings"]; // settings opens from the gear button, not a tab
 const ICON_CHEV = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>';
 
 const state = {
@@ -42,7 +40,7 @@ const state = {
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
 	loading: false, // a load() is in flight
-	nextRefreshAt: 0, // when the automatic refresh is due
+	settings: { lowPct: 20 }, // /api/settings answer (the server keeps them)
 };
 
 /* ---------- formatting ---------- */
@@ -82,7 +80,8 @@ function usedHtml(a) {
 /** Share of a balance that is left, 0–1. Without a total anything left counts as full. */
 const frac = (b) => (b.total > 0 ? Math.max(0, Math.min(1, b.remaining / b.total)) : b.remaining > 0 ? 1 : 0);
 /** ok / warn / bad: the only colors that carry a meaning. */
-const level = (f) => (f > 0.5 ? "ok" : f > 0.2 ? "warn" : "bad");
+const lowLine = () => (state.settings.lowPct ?? 20) / 100; // Settings: "Mark an account Low below"
+const level = (f) => (f > 0.5 ? "ok" : f > lowLine() ? "warn" : "bad");
 const barHtml = (f) => `<span class="bar" aria-hidden="true"><i style="--x:${(f <= 0 ? 0 : Math.max(f, 0.012)).toFixed(4)};--c:var(--${level(f)})"></i></span>`;
 
 /* ---------- accounts ---------- */
@@ -117,7 +116,7 @@ function accountStatus(a) {
 	if (!balancesOf(a).length) return { tone: "mute", label: "No plan" };
 	const best = Math.max(...a.balances.map(frac));
 	if (best <= 0) return { tone: "bad", label: "Used up" };
-	if (best <= 0.2) return { tone: "warn", label: "Low" };
+	if (best <= lowLine()) return { tone: "warn", label: "Low" };
 	return { tone: "ok", label: "Ready" };
 }
 const statusHtml = (s) => `<span class="status st-${s.tone}"><i class="dot" aria-hidden="true"></i>${s.label}</span>`;
@@ -644,10 +643,16 @@ function tick() {
 }
 function renderAll() { renderSummary(); renderAccounts(); renderConnect(); tick(); }
 
+/**
+ * The server refreshes on its own (every "Refresh every" in Settings) and says
+ * when the next one is due (nextAt). The page reads again just after that; a
+ * read that lands during a refresh waits for it on the server.
+ */
+let loadTimer = null;
 async function load(force) {
+	clearTimeout(loadTimer);
 	$("refresh").disabled = true;
 	state.loading = true;
-	tickCountdown();
 	try {
 		state.data = await api("/api/accounts" + (force ? "?refresh=1" : ""));
 		state.offline = false;
@@ -659,20 +664,8 @@ async function load(force) {
 	fitCharts(true); // the lines end at "now": redraw on every fresh answer
 	$("refresh").disabled = false;
 	state.loading = false;
-	state.nextRefreshAt = Date.now() + REFRESH_MS;
-	tickCountdown();
-}
-
-/** The "next refresh in 42 s" text; when it runs out, this tick triggers the automatic refresh itself. */
-function tickCountdown() {
-	const el = $("countdown");
-	if (state.loading) {
-		el.textContent = "refreshing…";
-	} else {
-		const left = Math.max(0, Math.ceil((state.nextRefreshAt - Date.now()) / 1000));
-		if (!left) return load(false);
-		el.textContent = `next refresh in ${left} s`;
-	}
+	const due = state.data?.nextAt ? state.data.nextAt - Date.now() + 1500 : 60_000;
+	loadTimer = setTimeout(() => load(false), Math.min(Math.max(due, 5_000), 15 * 60_000));
 }
 
 /* ---------- events ---------- */
@@ -776,26 +769,61 @@ async function copyText(text, btn, idle) {
 }
 
 /* ---------- tabs ---------- */
+const TAB_KEYS = ["accounts", "add", "connect"]; // the ones with a tab button
+let lastTab = "accounts"; // where the gear button goes back to
 function showTab(name) {
 	for (const b of document.querySelectorAll(".tab")) {
 		const on = b.dataset.tab === name;
 		b.setAttribute("aria-selected", String(on));
-		b.tabIndex = on ? 0 : -1;
+		// With Settings open no tab is selected; the first stays reachable by keyboard.
+		b.tabIndex = on || (name === "settings" && b.dataset.tab === "accounts") ? 0 : -1;
 	}
 	for (const t of TABS) $("tab-" + t).hidden = t !== name;
+	$("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
+	if (name !== "settings") lastTab = name;
 	try { localStorage.setItem("tab", name); } catch {}
 	if (name === "accounts") fitCharts(); // charts in a hidden tab have no width yet
 	if (name === "add") warmLogin();
+	if (name === "settings") renderSettings();
 }
 function onTabKey(e) {
 	if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-	const i = TABS.indexOf(document.activeElement?.dataset?.tab);
+	const i = TAB_KEYS.indexOf(document.activeElement?.dataset?.tab);
 	if (i < 0) return;
 	e.preventDefault();
-	const next = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
+	const next = TAB_KEYS[(i + (e.key === "ArrowRight" ? 1 : TAB_KEYS.length - 1)) % TAB_KEYS.length];
 	showTab(next);
 	$(`tab-btn-${next}`).focus();
 }
+
+/* ---------- settings (the server keeps them: the tray and background refresh need them) ---------- */
+function renderSettings() {
+	const s = state.settings;
+	for (const b of document.querySelectorAll("#settings-form .seg-btn")) b.setAttribute("aria-pressed", String(String(s[b.dataset.set]) === b.dataset.val));
+	for (const c of document.querySelectorAll("#settings-form input[data-set]")) c.checked = !!s[c.dataset.set];
+}
+let statusTimer = null;
+function settingsStatus(text) {
+	clearTimeout(statusTimer);
+	$("settings-status").textContent = text;
+	if (text === "Saved.") statusTimer = setTimeout(() => ($("settings-status").textContent = ""), 2000);
+}
+async function saveSetting(key, value) {
+	const r = await api(`/api/settings?${encodeURIComponent(key)}=${encodeURIComponent(value)}`, { method: "POST" }).catch(() => ({ error: "Can't reach the app. Close and reopen it." }));
+	if (r?.settings || !r?.error) state.settings = r.settings ?? r;
+	renderSettings();
+	settingsStatus(r?.error ? r.error : "Saved.");
+	if (key === "lowPct") { renderSummary(); renderAccounts(); }
+	if (key === "refreshSec") load(false); // pick up the new pace
+}
+$("settings-form").addEventListener("click", (e) => {
+	const b = e.target.closest(".seg-btn[data-set]");
+	if (b && b.getAttribute("aria-pressed") !== "true") saveSetting(b.dataset.set, b.dataset.val);
+});
+$("settings-form").addEventListener("change", (e) => {
+	if (e.target.matches("input[data-set]")) saveSetting(e.target.dataset.set, e.target.checked);
+});
+$("settings-btn").onclick = () => showTab($("tab-settings").hidden ? "settings" : lastTab);
 
 /* ---------- add account (sign-in) ---------- */
 let loginTimer = null;
@@ -923,9 +951,14 @@ document.querySelector(".tabs").addEventListener("keydown", onTabKey);
 $("refresh").onclick = () => load(true);
 window.addEventListener("resize", () => fitCharts());
 setInterval(tick, 5000);
-setInterval(tickCountdown, 1000);
 setInterval(() => api("/api/ping").catch(() => {}), 20000);
 api("/api/login/status").then((s) => { showLogin(s); if (s?.state === "waiting") pollLogin(); }).catch(() => {});
+api("/api/settings").then((s) => {
+	if (!s || s.error) return;
+	state.settings = s;
+	renderSettings();
+	if (state.data) { renderSummary(); renderAccounts(); } // the Low line may differ from the default
+}).catch(() => {});
 renderAll();
 load(false).then(() => applyHook(boot.hook));
 })();

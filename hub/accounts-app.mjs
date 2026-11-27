@@ -6,6 +6,7 @@
  *
  * Run: node accounts-app.mjs            (opens the window)
  *      node accounts-app.mjs --no-open  (server only, for testing)
+ *      node accounts-app.mjs --tray     (tray icon only, no window: Start with Windows)
  *
  * Env:  ZCA_PORT=<n>   listen on another port (default 47321)
  *       ZCA_DEMO=1     made-up accounts from demo-data.mjs; every button is
@@ -20,8 +21,10 @@
  * holds a sign-in) plus every folder under ~/.zcode-accounts that holds a
  * signed-in .zcode tree. Removing signs the main tree out; other folders are
  * deleted. Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample
- * per balance per refresh). The server binds 127.0.0.1 only, requires a
- * per-run token on every API call, and exits ~1 min after the window closes.
+ * per balance per refresh, every settings.refreshSec, window open or not).
+ * The server binds 127.0.0.1 only and requires a per-run token on every API
+ * call. With "keep running in the tray" (settings.mjs) it stays up with a tray
+ * icon (tray.ps1) after the window closes; otherwise it exits ~1 min after.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -37,6 +40,7 @@ import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
 import { lastUsed } from "./usage.mjs";
+import { clean as cleanSettings, DEFAULTS, readSettings, writeSettings } from "./settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ZCA_PORT) || 47321;
@@ -59,8 +63,11 @@ const ZCODE_BIN = "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
 const KEYRING_HOOK = path.join(HERE, "..", "keyring-resolve.mjs");
 const PROBE = path.join(HERE, "balance-probe.mjs");
 const SETUP = path.join(HERE, "setup-account.mjs");
-const CACHE_MS = 30_000;
 const IDLE_EXIT_MS = 90_000;
+// --tray: started by Windows at sign-in (Start with Windows): tray icon, no window.
+const TRAY_START = process.argv.includes("--tray");
+const NO_OPEN = process.argv.includes("--no-open") || TRAY_START;
+let settings = DEMO ? { ...DEFAULTS } : readSettings();
 const HISTORY_DAYS = 8;
 const TOKEN = randomBytes(18).toString("hex");
 
@@ -121,9 +128,33 @@ function probe(account) {
 	});
 }
 
+/*
+ * The server refreshes on its own every settings.refreshSec, window open or
+ * not (with the tray on, the app keeps running after the window closes), so
+ * the usage history and "last used" stay current. The page only reads the
+ * cache and asks again at nextAt. A read during a refresh waits for it.
+ */
 let cache = null;
-async function readAccounts(force) {
-	if (!force && cache && Date.now() - cache.at < CACHE_MS) return cache.data;
+let inflight = null;
+let refreshTimer = null;
+const refreshMs = () => settings.refreshSec * 1000;
+const nextAt = () => (cache ? cache.at + refreshMs() : Date.now());
+function scheduleRefresh() {
+	clearTimeout(refreshTimer);
+	refreshTimer = setTimeout(() => readAccounts(true).catch(() => {}), Math.max(1000, nextAt() - Date.now()));
+	refreshTimer.unref();
+}
+function readAccounts(force) {
+	// A forced read needs data newer than the call (a sign-in just finished), so it runs after a refresh already under way.
+	if (inflight) return force ? inflight.then(() => readAccounts(true), () => readAccounts(true)) : inflight;
+	if (!force && cache && Date.now() - cache.at < refreshMs()) return Promise.resolve(cache.data);
+	inflight = probeAll().finally(() => {
+		inflight = null;
+		scheduleRefresh();
+	});
+	return inflight;
+}
+async function probeAll() {
 	const accounts = discoverAccounts();
 	const results = await Promise.all(accounts.map(probe));
 	const now = Date.now();
@@ -285,8 +316,10 @@ function startLogin() {
 				const who = `${res.user?.name || "account"}${res.user?.email ? ` (${res.user.email})` : ""}`;
 				logAction(`sign-in     ${path.basename(folder)} (${who})`);
 				cache = null;
-				// Automatic connect: an account with a plan goes straight into T3 Code.
-				if (res.ok && res.balances?.length) {
+				// Automatic connect (a setting, on by default): an account with a plan goes straight into T3 Code.
+				if (res.ok && res.balances?.length && !settings.autoConnect) {
+					session.message = `Added ${who}. Press Connect to add it to T3 Code.`;
+				} else if (res.ok && res.balances?.length) {
 					try {
 						const added = { key: path.basename(folder), user: res.user };
 						await connect(added.key);
@@ -473,7 +506,7 @@ function demoApi(req, res, url) {
 	const acct = demo.accounts.find((a) => a.key === key);
 	const p = url.pathname;
 	const post = req.method === "POST";
-	if (p === "/api/accounts") return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
+	if (p === "/api/accounts") return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), nextAt: Date.now() + settings.refreshSec * 1000, demo: true });
 	if (p === "/api/connect" && post && acct) {
 		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: providerName(acct), enabled: true, ours: true };
 		return json(res, 200, { ok: true });
@@ -562,6 +595,15 @@ const server = http.createServer(async (req, res) => {
 	if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
 	if (req.headers["x-app-token"] !== TOKEN) return json(res, 403, { error: "bad token" });
 	lastPing = Date.now();
+	if (url.pathname === "/api/settings") {
+		// GET returns the settings; POST ?key=value&… changes the given ones (demo mode keeps them in memory).
+		if (req.method !== "POST") return json(res, 200, settings);
+		try {
+			return json(res, 200, await changeSettings(Object.fromEntries(url.searchParams)));
+		} catch (e) {
+			return json(res, 500, { error: String(e?.message ?? e), settings });
+		}
+	}
 	if (DEMO) return demoApi(req, res, url);
 	try {
 		if (url.pathname === "/api/accounts") {
@@ -575,6 +617,7 @@ const server = http.createServer(async (req, res) => {
 				history,
 				connect: connectInfo(),
 				at: cache?.at ?? Date.now(),
+				nextAt: nextAt(), // the page asks again just after this
 			});
 		}
 		const key = url.searchParams.get("key") ?? "";
@@ -638,6 +681,63 @@ function sweepAbandonedSignIns() {
 	}
 }
 
+/* ---------------- tray icon (settings.closeToTray, or --tray) ---------------- */
+let tray = null;
+// --no-open (tests, scripts) never shows an icon unless --tray asks for one.
+const trayWanted = () => TRAY_START || (settings.closeToTray && !NO_OPEN);
+/** Start or stop the tray helper (tray.ps1) to match the settings. It reports "open" / "quit" on stdout. */
+function syncTray() {
+	if (trayWanted() && !tray) {
+		const child = spawn("powershell.exe", ["-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "tray.ps1"), "-ParentPid", String(process.pid), "-Icon", path.join(STATIC_DIR, "icon.ico")], {
+			windowsHide: true,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		tray = child;
+		child.on("error", () => (tray = null));
+		child.on("exit", () => { if (tray === child) tray = null; });
+		let buf = "";
+		child.stdout.on("data", (d) => {
+			buf += d;
+			for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) {
+				const word = buf.slice(0, i).trim();
+				if (word === "open") openWindow();
+				if (word === "quit") process.exit(0);
+			}
+		});
+	} else if (!trayWanted() && tray) {
+		const t = tray;
+		tray = null;
+		try { t.kill(); } catch {}
+	}
+}
+
+/* ---------------- start with Windows (HKCU Run key) ---------------- */
+// ZCA_RUN_KEY points the tests at a scratch key; never set it in normal use.
+const RUN_KEY = process.env.ZCA_RUN_KEY || "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_NAME = "ZCode Accounts";
+function syncStartWithWindows() {
+	return new Promise((resolve, reject) => {
+		const command = `"${path.join(process.env.WINDIR ?? "C:\\Windows", "System32", "wscript.exe")}" "${path.join(HERE, "ZCode Accounts.vbs")}" --tray`;
+		const args = settings.startWithWindows ? ["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", command, "/f"] : ["delete", RUN_KEY, "/v", RUN_NAME, "/f"];
+		execFile("reg.exe", args, { windowsHide: true, timeout: 5000 }, (err, _out, errText) => {
+			// Deleting a value that isn't there is fine.
+			if (err && settings.startWithWindows) return reject(new Error("Couldn't change Start with Windows: " + String(errText || err.message).trim()));
+			resolve();
+		});
+	});
+}
+
+async function changeSettings(change) {
+	const prev = settings;
+	settings = DEMO ? { ...settings, ...cleanSettings(change) } : writeSettings(change);
+	if (DEMO) return settings;
+	if (settings.refreshSec !== prev.refreshSec) scheduleRefresh();
+	if (settings.closeToTray !== prev.closeToTray) syncTray();
+	if (settings.startWithWindows !== prev.startWithWindows) await syncStartWithWindows();
+	logAction(`settings    ${JSON.stringify(cleanSettings(change))}`);
+	return settings;
+}
+
 function openWindow() {
 	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
 	const target = `http://127.0.0.1:${PORT}/`;
@@ -656,12 +756,13 @@ process.on("exit", () => {
 	const s = standby;
 	dropStandby();
 	if (s) cleanupFolder(s.folder);
+	try { tray?.kill(); } catch {} // the icon also removes itself within 2 s when this process is gone
 });
 
 server.on("error", (e) => {
 	if (e.code === "EADDRINUSE") {
-		// Already running: just bring up another window on it.
-		if (!process.argv.includes("--no-open")) openWindow();
+		// Already running (maybe in the tray): just bring up another window on it.
+		if (!NO_OPEN) openWindow();
 		setTimeout(() => process.exit(0), 500);
 	} else {
 		console.error(e);
@@ -670,10 +771,15 @@ server.on("error", (e) => {
 });
 server.listen(PORT, "127.0.0.1", () => {
 	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
-	if (!DEMO) sweepAbandonedSignIns();
-	if (!process.argv.includes("--no-open")) openWindow();
+	if (!DEMO) {
+		sweepAbandonedSignIns();
+		readAccounts(true).catch(() => {}); // first reading; it schedules the next one
+	}
+	if (!NO_OPEN) openWindow();
+	syncTray();
 	setInterval(() => {
 		if (standby && Date.now() - standby.startedAt > WARM_MAX_MS) dropStandby();
-		if (Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);
+		// In the tray the app stays up after the window closes; otherwise it exits once nothing has called for a while.
+		if (!tray && Date.now() - lastPing > IDLE_EXIT_MS && login?.state !== "waiting") process.exit(0);
 	}, 15_000).unref();
 });

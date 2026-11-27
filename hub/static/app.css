@@ -2,7 +2,7 @@
  * app.css — visual system and layout of the ZCode Accounts window.
  *
  * 1 tokens · 2 base · 3 controls · 4 top bar · 5 summary strip · 5b sort toolbar ·
- * 6 account rows · 7 row details · 8 connect tab · 9 add-account tab
+ * 6 account rows · 7 row details · 8 connect tab · 9 add-account tab · 10 settings
  *
  * Every color, spacing step, radius and type size comes from a custom
  * property in section 1 (light, then dark via prefers-color-scheme).
@@ -224,8 +224,7 @@ code { font-family: var(--font-mono); }
 .topbar-row { display: flex; align-items: center; gap: var(--s2); }
 .app-title { flex: 1; min-width: 0; font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); }
 .updated { color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; }
-/* Refresh countdown. Its width changes are absorbed by the flexible title, so the button never moves. */
-.countdown { color: var(--fg-3); font-size: var(--fs-2xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.btn-icon[aria-pressed="true"] { background: var(--surface-3); color: var(--fg); }
 .tabs { display: flex; gap: var(--s1); margin-top: var(--s2); border-bottom: 1px solid var(--line); }
 .tab {
 	appearance: none;
@@ -450,3 +449,15 @@ details[open] > summary::before { margin: 2px 1px 0 2px; transform: rotate(45deg
 .linkbox { display: flex; align-items: stretch; gap: var(--s2); }
 .linkbox code { flex: 1; min-width: 0; max-height: 72px; padding: 6px var(--s2); border-radius: var(--r-2); background: var(--surface-2); font-size: var(--fs-xs); line-height: 1.5; overflow: auto; overflow-wrap: anywhere; }
 .linkbox .btn { flex: none; height: auto; font-size: var(--fs-xs); }
+
+/* 10. Settings (opened from the gear button) -------------------------------------------- */
+.settings { display: grid; padding: 0 var(--s4); }
+.set-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); padding: var(--s3) 0; }
+.set-row + .set-row { border-top: 1px solid var(--line); }
+.set-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.set-name { font-weight: 600; }
+.settings .seg { flex-wrap: wrap; }
+.settings .seg-btn { padding: 3px 10px; font-size: var(--fs-xs); }
+.set-check { cursor: pointer; }
+.set-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.set-status { min-height: 1.45em; }
