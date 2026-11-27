@@ -11,6 +11,8 @@
  *       ZCA_DEMO=1     made-up accounts from demo-data.mjs; every button is
  *                      simulated — no real sign-ins, files or T3 settings are
  *                      touched. Use this for design work and screenshots.
+ *       ZCA_LABELS_FILE=<path>  where account nicknames are kept (default
+ *                      ~/.zcode-accounts/labels.json — override only in tests).
  *
  * Static assets: files in ./static are served at /static/<name>.
  *
@@ -30,6 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoState } from "./demo-data.mjs";
+import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
 
@@ -224,8 +227,9 @@ function startLogin() {
 				// Automatic connect: an account with a plan goes straight into T3 Code.
 				if (res.ok && res.balances?.length) {
 					try {
-						await connect(path.basename(folder));
-						session.message = `Added ${who} and connected it to T3 Code as "ZCode · ${res.user?.name || "account"}".`;
+						const added = { key: path.basename(folder), user: res.user };
+						await connect(added.key);
+						session.message = `Added ${who} and connected it to T3 Code as "${providerName(added)}".`;
 					} catch (e) {
 						session.message = `Added ${who}. Connecting to T3 Code failed (${e.message}) — use Connect.`;
 					}
@@ -276,8 +280,16 @@ async function findAccount(key) {
 
 async function connect(key) {
 	const a = await findAccount(key);
-	const id = connectAccount(a, { displayName: `ZCode · ${a.user?.name || a.key}`, ...connectInfo() });
+	// The nickname (if one is set) becomes the provider name; existing
+	// providers are never renamed by this, only new connects use it.
+	const id = connectAccount(a, { displayName: providerName(a), ...connectInfo() });
 	logAction(`connect     ${a.key} (${a.user?.name ?? "?"}) -> T3 provider ${id}`);
+}
+
+/** T3 provider display name for an account: its nickname when one is set, else the account name. */
+function providerName(a) {
+	const label = DEMO ? (demo?.labels?.[a.key] ?? null) : readLabel(a.key);
+	return label ? `ZCode · ${label}` : `ZCode · ${a.user?.name || a.key}`;
 }
 
 async function disconnect(key) {
@@ -328,19 +340,29 @@ function cancelLogin() {
 let demo = null;
 const DEMO_LOGIN_URL = "https://chat.z.ai/api/oauth/authorize?client_id=demo&redirect_uri=https://zcode.z.ai/api/v1/oauth/cli/callback/zai&state=demo&response_type=code";
 function demoApi(req, res, url) {
-	demo ??= { ...demoState(), login: { state: "idle" } };
+	demo ??= { ...demoState(), login: { state: "idle" }, labels: {} }; // nicknames stay in memory here
 	const key = url.searchParams.get("key") ?? "";
 	const acct = demo.accounts.find((a) => a.key === key);
 	const p = url.pathname;
 	const post = req.method === "POST";
-	if (p === "/api/accounts") return json(res, 200, { accounts: demo.accounts, history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
+	if (p === "/api/accounts") return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), demo: true });
 	if (p === "/api/connect" && post && acct) {
-		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: `ZCode · ${acct.user?.name}`, enabled: true, ours: true };
+		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: providerName(acct), enabled: true, ours: true };
 		return json(res, 200, { ok: true });
 	}
 	if (p === "/api/disconnect" && post && acct) {
 		acct.t3 = { connected: false };
 		return json(res, 200, { ok: true });
+	}
+	if (p === "/api/label" && post) {
+		if (!key) return json(res, 400, { error: "missing key" });
+		const raw = url.searchParams.get("name");
+		if (raw === null) return json(res, 400, { error: "missing name" });
+		if (!acct) return json(res, 404, { error: "unknown account" });
+		const name = normalizeLabel(raw);
+		if (name) demo.labels[key] = name;
+		else delete demo.labels[key];
+		return json(res, 200, { ok: true, key, name });
 	}
 	if (p === "/api/remove" && post && acct) {
 		if (acct.isMain) return json(res, 500, { error: "The main account belongs to the ZCode app and can't be removed here" });
@@ -352,9 +374,10 @@ function demoApi(req, res, url) {
 		// Simulate the user finishing sign-in after 6 s.
 		setTimeout(() => {
 			if (demo.login.state !== "waiting") return;
-			demo.login = { state: "done", message: 'Added Demo New (new.demo@example.com) and connected it to T3 Code as "ZCode · Demo New".' };
-			const base = demoState().accounts[1];
-			demo.accounts.push({ ...base, key: `acct-demo-new-${Date.now()}`, user: { id: `u-new-${Date.now()}`, name: "Demo New", email: "new.demo@example.com" }, t3: { connected: true, instanceId: "zcodeAcct_demo_new", displayName: "ZCode · Demo New", enabled: true, ours: true } });
+			const added = { ...demoState().accounts[1], key: `acct-demo-new-${Date.now()}`, user: { id: `u-new-${Date.now()}`, name: "Demo New", email: "new.demo@example.com" }, t3: { connected: true, instanceId: "zcodeAcct_demo_new", enabled: true, ours: true } };
+			added.t3.displayName = providerName(added);
+			demo.accounts.push(added);
+			demo.login = { state: "done", message: `Added Demo New (new.demo@example.com) and connected it to T3 Code as "${added.t3.displayName}".` };
 		}, 6000);
 		return json(res, 200, demo.login);
 	}
@@ -398,14 +421,22 @@ const server = http.createServer(async (req, res) => {
 		if (url.pathname === "/api/accounts") {
 			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
 			const t3 = t3Status(accounts);
+			const labels = readLabels();
 			return json(res, 200, {
-				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false } })),
+				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null })),
 				history: readHistory(),
 				connect: connectInfo(),
 				at: cache?.at ?? Date.now(),
 			});
 		}
 		const key = url.searchParams.get("key") ?? "";
+		if (url.pathname === "/api/label" && req.method === "POST") {
+			if (!key) return json(res, 400, { error: "missing key" });
+			const raw = url.searchParams.get("name");
+			if (raw === null) return json(res, 400, { error: "missing name" });
+			if (!(await readAccounts(false)).some((a) => a.key === key)) return json(res, 404, { error: "unknown account" });
+			return json(res, 200, { ok: true, key, name: setLabel(key, raw) }); // 500 via the catch below if the disk write fails
+		}
 		if (url.pathname === "/api/connect" && req.method === "POST") {
 			await connect(key);
 			return json(res, 200, { ok: true });
