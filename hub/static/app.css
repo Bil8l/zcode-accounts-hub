@@ -318,8 +318,12 @@ code { font-family: var(--font-mono); }
 }
 .row:hover { background: var(--surface-2); }
 .row:focus-visible { outline-offset: -2px; border-radius: var(--r-3); }
+/* The chip centers against the whole .row-main block (name line + model lines);
+   the chevron keeps its top alignment from align-items: start above. */
+.row > .avatar { align-self: center; }
 .row-main { display: grid; min-width: 0; }
-/* 24px tall, matching the avatar: the chip and the name/status line share one center. */
+/* 24px tall: fixes the name/status line height; the chip no longer tracks this
+   line — it centers against all of .row-main instead. */
 .row-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 24px; }
 .row-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
