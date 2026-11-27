@@ -102,6 +102,14 @@ const originalName = (a) => a.user?.name || a.key;
 const nameOf = (key) => { const a = state.data?.accounts.find((x) => x.key === key); return a ? accountName(a) : key; };
 const domId = (key) => key.replace(/[^\w-]/g, "_");
 const initial = (name) => esc(name[0]?.toUpperCase() || "?");
+const AVATAR_COLORS = 5; // --series-1 to --series-5 feed the avatar chip tints in app.css
+/** Deterministic chip color (1 to AVATAR_COLORS) hashed from the stable key, so renames and re-sorts keep it. */
+const avatarColor = (a) => {
+	const s = a.key ?? accountName(a);
+	let h = 0;
+	for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0;
+	return (h % AVATAR_COLORS) + 1;
+};
 
 /** One entry per model with that model's balances summed: what a collapsed row shows. */
 function mergedBalances(a) {
@@ -500,7 +508,7 @@ function rowHtml(a) {
 	const hint = accountProblem(a) ? "" : expiringHint(a);
 	return `<section class="acct${open ? " is-open" : ""}" data-acct="${esc(a.key)}">
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
-<span class="avatar${a.user?.id ? "" : " is-off"}" aria-hidden="true">${initial(name)}</span>
+<span class="avatar${a.user?.id ? "" : " is-off"}" data-c="${avatarColor(a)}" aria-hidden="true">${initial(name)}</span>
 <span class="row-main">
 <span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${usedHtml(a)}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
 ${barsHtml(a)}
@@ -632,7 +640,7 @@ function connectCardHtml(a) {
 	];
 	const manual = fields.map(([label, value]) => `<div class="field"><span class="field-label">${esc(label)}</span><code>${esc(value)}</code><button class="btn" type="button" data-copy="${esc(value)}">Copy</button></div>`).join("");
 	return `<section class="card" data-acct="${esc(a.key)}">
-<div class="conn-head"><span class="avatar avatar-lg" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span></div><div class="conn-mail" title="${esc(a.user?.email || "")}">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
+<div class="conn-head"><span class="avatar avatar-lg" data-c="${avatarColor(a)}" aria-hidden="true">${initial(name)}</span><div class="conn-who"><div class="conn-name"><span${a.label ? ` title="${esc(originalName(a))}"` : ""}>${esc(name)}</span></div><div class="conn-mail" title="${esc(a.user?.email || "")}">${esc(a.user?.email || "")}</div></div>${statusHtml(accountStatus(a))}</div>
 <div class="conn-t3"><span class="conn-t3-text">${esc(t3Text(a))}</span>${t3Button(a)}</div>
 <details><summary>Setup values</summary><div class="fields">${manual}</div></details>
 </section>`;

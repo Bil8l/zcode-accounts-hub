@@ -4,7 +4,9 @@
  * and checks the issue #4 UI features, the issue #3 motion wiring and every
  * existing flow:
  *
- *   forecast lines (expanded + collapsed hint) · sort & filter (+ persistence)
+ *   forecast lines (expanded + collapsed hint) · avatar chips (issue #23: a
+ *   deterministic color per account, centered on the text, is-off keeps the
+ *   muted dashed style) · sort & filter (+ persistence)
  *   chart range switch + keyboard readout · nicknames (set / show / clear /
  *   connect-tab provider name / T3 status) · settings (gear, save, reload; the
  *   countdown is gone) · expand/collapse (grid-rows height) · connect
@@ -186,6 +188,62 @@ try {
 	check("Mira's fast daily burn still reads 'At this pace: empty around …'", lowFc.some((t) => /^At this pace: empty around \d{1,2}:\d{2}/.test(t)), JSON.stringify(lowFc));
 	check("running out early is not a warning (daily plans never warn)", !lowFc.some((t) => t.startsWith("WARN")) && (await hintOf("acct-demo-low")) === "", JSON.stringify(lowFc));
 	await evalJs(`(() => { for (const k of ["main", "acct-demo-stock", "acct-demo-low"]) document.querySelector('[data-acct="' + k + '"] .row').click(); })()`);
+
+	/* 1b. avatar chip (issue #23): a deterministic color per account, centered on the text */
+	const rowColors = await evalJs(`Object.fromEntries([...document.querySelectorAll('#acct-list .row .avatar')].map(el => [el.closest('.acct').dataset.acct, el.dataset.c]))`);
+	check("every row avatar carries a chip color 1 to 5", Object.keys(rowColors).length > 0 && Object.values(rowColors).every((c) => ["1", "2", "3", "4", "5"].includes(c)), JSON.stringify(rowColors));
+	check("the demo accounts get distinct chip colors", new Set(Object.values(rowColors)).size >= 4, JSON.stringify(rowColors));
+	const connColors = await evalJs(`Object.fromEntries([...document.querySelectorAll('#connect-list .avatar')].map(el => [el.closest('.card').dataset.acct, el.dataset.c]))`);
+	check("connect-card chips hash to the same color as their row", ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-empty", "acct-demo-out"].every((k) => connColors[k] === rowColors[k]), JSON.stringify([rowColors, connColors]));
+	const align = await evalJs(`(() => {
+		const row = document.querySelector('#acct-list .acct:not(.is-open) .row');
+		const av = row.querySelector('.avatar');
+		const ac = av.getBoundingClientRect(), mc = row.querySelector('.row-main').getBoundingClientRect();
+		const cs = getComputedStyle(av);
+		return { self: cs.alignSelf, mt: cs.marginTop, off: Math.abs((ac.top + ac.height / 2) - (mc.top + mc.height / 2)) };
+	})()`);
+	check("row chip centers against the whole .row-main block", align.self === "center" && align.off <= 1, JSON.stringify(align));
+	check("row chip has no negative margin fudge", parseFloat(align.mt) === 0, align.mt);
+	// Sorting reorders the rows; the color must follow the account, not the position.
+	await evalJs(`document.querySelector('#sort-seg [data-sort="name"]').click()`);
+	await sleep(100);
+	const sorted = await evalJs(`Object.fromEntries([...document.querySelectorAll('#acct-list .row .avatar')].map(el => [el.closest('.acct').dataset.acct, el.dataset.c]))`);
+	const sameColors = JSON.stringify(Object.entries(sorted).sort()) === JSON.stringify(Object.entries(rowColors).sort());
+	check("chip color follows the account key across a re-sort", sameColors, JSON.stringify([rowColors, sorted]));
+	await evalJs(`document.querySelector('#sort-seg [data-sort="quota"]').click()`);
+	await sleep(100);
+	// A folder without any sign-in (user null) keeps the muted dashed chip. Demo
+	// data has no such folder, so one /api/accounts answer is rewritten on the way in.
+	await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+	if (location.hash.includes("off=1")) {
+		const realFetch = window.fetch;
+		window.fetch = (input, init) => {
+			const url = String(typeof input === "string" ? input : input?.url ?? "");
+			if (url.includes("/api/accounts")) {
+				return realFetch(input, init).then((r) => r.json()).then((d) => {
+					const a = d.accounts.find((x) => x.key === "acct-demo-out");
+					if (a) { a.user = null; a.error = "not_signed_in"; }
+					return new Response(JSON.stringify(d), { status: 200, headers: { "Content-Type": "application/json" } });
+				});
+			}
+			return realFetch(input, init);
+		};
+	}
+` });
+	const blankOff = cdp.once("Page.loadEventFired");
+	await cdp.send("Page.navigate", { url: "about:blank" });
+	await blankOff;
+	const loadedOff = cdp.once("Page.loadEventFired");
+	await cdp.send("Page.navigate", { url: `http://127.0.0.1:${APP_PORT}/#accounts&off=1` });
+	await loadedOff;
+	await waitFor(`!!document.querySelector('[data-acct="acct-demo-out"] .avatar.is-off')`, "the signed-out chip");
+	check("signed-out folder keeps the muted dashed chip and its color", (await evalJs(`document.querySelector('[data-acct="acct-demo-out"] .avatar.is-off')?.dataset.c`)) === rowColors["acct-demo-out"], rowColors["acct-demo-out"]);
+	// Back through about:blank: a hash-only change (#accounts&off=1 -> #accounts) would
+	// be a same-document navigation, which navigate()'s load wait never sees.
+	const blankBack = cdp.once("Page.loadEventFired");
+	await cdp.send("Page.navigate", { url: "about:blank" });
+	await blankBack;
+	await navigate();
 
 	/* 2. sort & filter */
 	const QUOTA_ORDER = ["acct-demo-stock", "main", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
