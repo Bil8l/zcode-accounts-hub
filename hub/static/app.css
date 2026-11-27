@@ -76,6 +76,10 @@
 	--ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
 	--warn-soft: color-mix(in srgb, var(--warn) 16%, transparent);
 	--bad-soft: color-mix(in srgb, var(--bad) 12%, transparent);
+
+	/* avatar chips (.avatar[data-c]): tint and ink strength over a series color */
+	--avatar-tint: 15%;
+	--avatar-ink: 70%;
 }
 @media (prefers-color-scheme: dark) {
 	:root {
@@ -107,6 +111,9 @@
 		--series-3: #b59bf7;
 		--series-4: #f07cbe;
 		--series-5: #b4d15c;
+
+		--avatar-tint: 24%;
+		--avatar-ink: 100%;
 	}
 }
 
@@ -203,7 +210,6 @@ code { font-family: var(--font-mono); }
 	place-items: center;
 	width: 24px;
 	height: 24px;
-	margin-top: -2px;
 	border: 1px solid var(--line);
 	border-radius: var(--r-full);
 	background: var(--surface-3);
@@ -212,8 +218,20 @@ code { font-family: var(--font-mono); }
 	font-weight: 600;
 	line-height: 1;
 }
-.avatar.is-off { border-style: dashed; color: var(--fg-3); }
-.avatar-lg { width: 32px; height: 32px; margin-top: 0; font-size: var(--fs-md); }
+/* Per-account chip color: app.js hashes the account's stable key onto a series
+   color; --avatar-tint/--avatar-ink keep the initial readable in both themes. */
+.avatar[data-c="1"] { --c: var(--series-1); }
+.avatar[data-c="2"] { --c: var(--series-2); }
+.avatar[data-c="3"] { --c: var(--series-3); }
+.avatar[data-c="4"] { --c: var(--series-4); }
+.avatar[data-c="5"] { --c: var(--series-5); }
+.avatar[data-c] {
+	border-color: color-mix(in srgb, var(--c) 35%, var(--line));
+	background: color-mix(in srgb, var(--c) var(--avatar-tint), var(--surface));
+	color: color-mix(in srgb, var(--c) var(--avatar-ink), black);
+}
+.avatar.is-off { border-style: dashed; border-color: var(--line-2); background: var(--surface-3); color: var(--fg-3); }
+.avatar-lg { width: 32px; height: 32px; font-size: var(--fs-md); }
 
 /* Quota bar. --x is the fraction left (0–1); #3 can transition the transform. */
 .bar { position: relative; height: 6px; border-radius: var(--r-full); background: var(--track); overflow: hidden; }
@@ -301,10 +319,11 @@ code { font-family: var(--font-mono); }
 .row:hover { background: var(--surface-2); }
 .row:focus-visible { outline-offset: -2px; border-radius: var(--r-3); }
 .row-main { display: grid; min-width: 0; }
-.row-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 20px; }
+/* 24px tall, matching the avatar: the chip and the name/status line share one center. */
+.row-head { display: flex; align-items: center; gap: var(--s2); min-width: 0; height: 24px; }
 .row-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chev { display: grid; place-items: center; width: 16px; height: 20px; color: var(--fg-3); }
+.chev { display: grid; place-items: center; width: 16px; height: 24px; color: var(--fg-3); }
 .is-open .chev { color: var(--fg-2); }
 .is-open .chev svg { transform: rotate(180deg); }
 .bars { grid-column: 1 / -1; display: grid; min-width: 0; }
