@@ -42,6 +42,12 @@ check("several accounts can be in use at once", both.a?.inUse && both.b?.inUse &
 u = lastUsed({ "a|b1": [[at(40), 10], [at(30), 9]] }, NOW).a;
 check("a drop at the latest reading 30 min ago is no longer 'in use'", u?.inUse === false && u.at === at(30), JSON.stringify(u));
 
+u = lastUsed({ "a|b1": [[at(3), 100, 1000], [at(2), 60, 500], [at(1), 60, 500]] }, NOW).a;
+check("a drop while the total changed (plan change) is not use", u === undefined, JSON.stringify(u));
+
+u = lastUsed({ "a|b1": [[at(3), 100, 1000], [at(2), 60, 500], [at(1), 50, 500]] }, NOW).a;
+check("use after a plan change still counts", u?.inUse === true && u.at === at(1), JSON.stringify(u));
+
 check("keys with '|' in the account name still split on the last one", lastUsed({ "x|y|b1": [[at(2), 10], [at(1), 9]] }, NOW)["x|y"]?.inUse === true);
 
 console.log(failures.length ? `\n${failures.length} check(s) failed` : `\nAll ${passed} usage checks passed.`);

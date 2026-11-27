@@ -165,7 +165,7 @@ function readHistory() {
 			if (s.t < cutoff) continue;
 			const k = `${s.acct}|${s.id}`;
 			(history[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
-			(raw[k] ??= []).push([s.t, s.rem]);
+			(raw[k] ??= []).push([s.t, s.rem, s.tot]);
 		} catch {}
 	}
 	return { history, used: lastUsed(raw) };
@@ -570,7 +570,8 @@ const server = http.createServer(async (req, res) => {
 			const labels = readLabels();
 			const { history, used } = readHistory();
 			return json(res, 200, {
-				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: used[a.key] ?? null })),
+				// A duplicate folder reads the same balances as its original, so its use belongs to the original only.
+				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: a.duplicateOf ? null : (used[a.key] ?? null) })),
 				history,
 				connect: connectInfo(),
 				at: cache?.at ?? Date.now(),
