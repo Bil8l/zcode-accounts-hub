@@ -72,7 +72,7 @@ async function clearDemoAccounts() {
 	}
 }
 
-// Throwaway Edge profile in the OS temp dir, the outDir is a deliverable (docs/screens/...) and must stay clean.
+// Throwaway Edge profile in the OS temp dir. The outDir is a deliverable (docs/screens/...) and must stay clean.
 const profile = mkdtempSync(path.join(tmpdir(), "zca-shots-"));
 for (const theme of ["dark", "light"]) {
 	for (const shot of shots) {

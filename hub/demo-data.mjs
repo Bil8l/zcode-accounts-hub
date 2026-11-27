@@ -108,7 +108,7 @@ export function demoState(now = Date.now()) {
 		},
 	];
 	// Usage history for the last 7 days: one sample every 10 min for the last
-	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs), the line
+	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs). The line
 	// jumps back up to ~100% at each refill, and one-time balances just
 	// decline steadily. acct-demo-low's GLM-5.4 balance burns fast today (its
 	// last ~3 h), so its forecast reads "runs out before the refill"; every

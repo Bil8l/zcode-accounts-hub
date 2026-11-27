@@ -343,14 +343,14 @@ function startLogin() {
 				cache = null;
 				// Automatic connect (a setting, on by default): an account with a plan goes straight into T3 Code.
 				if (res.ok && res.balances?.length && !settings.autoConnect) {
-					session.message = `Added ${who}. Press Connect to add it to T3 Code.`;
+					session.message = `Added ${who}. Press Connect to T3 Code to add it there.`;
 				} else if (res.ok && res.balances?.length) {
 					try {
 						const added = { key: path.basename(folder), user: res.user };
 						await connect(added.key);
 						session.message = `Added ${who} and connected it to T3 Code as "${providerName(added)}".`;
 					} catch (e) {
-						session.message = `Added ${who}, but it couldn't be connected to T3 Code: ${String(e.message).replace(/\.?$/, ".")} Press Connect to try again.`;
+						session.message = `Added ${who}, but it couldn't be connected to T3 Code (${String(e.message).replace(/\s*Try again\.?$/, "").replace(/\.$/, "")}). Press Connect to T3 Code to try again.`;
 					}
 				} else {
 					session.message = `Added ${who}. It has no ZCode plan yet, so it wasn't connected to T3 Code.`;
@@ -425,7 +425,7 @@ async function removeAccount(key) {
 	const a = await findAccount(key);
 	disconnectAccount(a);
 	if (a.isMain) {
-		// Signing out leaves ~/.zcode itself alone, the ZCode app's own config
+		// Signing out leaves ~/.zcode itself alone: the ZCode app's own config
 		// (skills, provider runtime, settings) lives there. Without credentials
 		// discovery stops listing the tree.
 		const credentials = path.join(MAIN_TREE, "v2", "credentials.json");
@@ -505,7 +505,7 @@ function openInBrowser(mode) {
 		// The named browser directly; rundll32 (the Windows default handler) only when none was found.
 		if (b.exe) launch(b.exe, [login.url]);
 		else launch("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url]);
-		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use the second button.`;
+		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use ${b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "a private window"} instead.`;
 	}
 	return mode;
 }
@@ -556,7 +556,7 @@ function demoApi(req, res, url) {
 	}
 	if (p === "/api/login/warm" && post) return json(res, 200, { ok: true, browser: DEMO_BROWSER });
 	if (p === "/api/login/start" && post) {
-		demo.login = { state: "waiting", message: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the second button.", url: DEMO_LOGIN_URL, browser: DEMO_BROWSER };
+		demo.login = { state: "waiting", message: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use Open in Chrome incognito instead.", url: DEMO_LOGIN_URL, browser: DEMO_BROWSER };
 		// Simulate the user finishing sign-in after 6 s.
 		setTimeout(() => {
 			if (demo.login.state !== "waiting") return;
@@ -573,7 +573,7 @@ function demoApi(req, res, url) {
 		if (demo.login.state === "waiting") {
 			demo.login.message = url.searchParams.get("mode") === "private"
 				? "Opened in Chrome incognito. Sign in there with the account you want to add."
-				: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the second button.";
+				: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use Open in Chrome incognito instead.";
 		}
 		return json(res, 200, demo.login);
 	}

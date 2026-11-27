@@ -15,6 +15,7 @@ const FILES = [
 	"accounts-app.html", "accounts-app.mjs", "t3-connect.mjs", "labels.mjs", "demo-data.mjs", "settings.mjs", "usage.mjs",
 	"tray.ps1", "ZCode Accounts.vbs", "balance-probe.mjs", "safe-remove.mjs", "setup-account.mjs", "screenshot.mjs",
 	"static/app.js", "static/app.css", "static/forecast.js",
+	"../README.md",
 ];
 const BAD = /[—–“”‘’]/;
 const NAMES = { "—": "em dash", "–": "en dash", "“": "curly quote", "”": "curly quote", "‘": "curly quote", "’": "curly quote" };

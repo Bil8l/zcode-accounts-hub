@@ -5,7 +5,7 @@
  * Writes are atomic: the whole map goes to labels.json.<pid>.tmp in the same
  * folder and is renamed over the target, so a crash mid-write can never leave
  * a half-written file (or a .tmp) behind. Reads are tolerant: a missing or
- * corrupt file is just {}, the next write replaces it with a valid map.
+ * corrupt file is just {}. The next write replaces it with a valid map.
  *
  * Nicknames are trimmed, whitespace-collapsed, stripped of control characters
  * and capped at 40 characters; an empty nickname removes the entry.

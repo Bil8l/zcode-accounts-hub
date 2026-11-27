@@ -307,6 +307,7 @@ try {
 	check("sign-in shows the authorize link", (await evalJs(`document.getElementById('login-url').textContent`)).startsWith("https://chat.z.ai/api/oauth/authorize"));
 	const openLabels = () => evalJs(`[document.getElementById('login-open').textContent, document.getElementById('login-private').textContent]`);
 	check("open buttons are named after the browser", JSON.stringify(await openLabels()) === '["Open in Chrome","Open in Chrome incognito"]', JSON.stringify(await openLabels()));
+	check("step 2 names the private button by its label", (await evalJs(`document.getElementById('login-step-private').textContent`)).includes("use Open in Chrome incognito instead"));
 	await evalJs(`document.getElementById('login-private').click()`);
 	await waitFor(`document.getElementById('login-msg').textContent.startsWith('Opened in Chrome incognito')`, "private window to open");
 	check("private open says where it opened", true);
@@ -318,10 +319,11 @@ try {
 	check("sign-in cancels", true);
 	// Every tab is in the page (hidden ones too), so this covers all of the app's text, tooltips and screen-reader labels.
 	const dashes = await evalJs(`(() => {
-		const bad = /[\\u2014\\u2013\\u201C\\u201D]/;
+		const bad = /[\\u2014\\u2013\\u201C\\u201D\\u2018\\u2019]/;
 		const out = [];
 		if (bad.test(document.body.textContent)) out.push("text: " + document.body.textContent.match(new RegExp(".{0,40}" + bad.source + ".{0,20}"))?.[0]);
-		for (const el of document.querySelectorAll("[title], [aria-label]")) for (const a of ["title", "aria-label"]) if (bad.test(el.getAttribute(a) ?? "")) out.push(a + ": " + el.getAttribute(a));
+		for (const el of document.querySelectorAll("[title], [aria-label], [placeholder], [alt]")) for (const a of ["title", "aria-label", "placeholder", "alt"]) if (bad.test(el.getAttribute(a) ?? "")) out.push(a + ": " + el.getAttribute(a));
+		if (bad.test(document.title)) out.push("page title: " + document.title);
 		return out;
 	})()`);
 	check("no em dashes, en dashes or curly quotes anywhere on screen", dashes.length === 0, dashes.join(" | "));

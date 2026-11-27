@@ -66,7 +66,7 @@
 		const n = pts.length;
 		const denom = n * sxx - sx * sx;
 		const slope = denom ? (n * sxy - sx * sy) / denom : 0; // fraction per hour
-		if (slope > MIN_RATE) return null; // use is going up, nothing to forecast
+		if (slope > MIN_RATE) return null; // use is going up: nothing to forecast
 
 		const total = balance?.total > 0 ? balance.total : 0;
 		const frac = total ? balance.remaining / balance.total : pts[pts.length - 1][1];

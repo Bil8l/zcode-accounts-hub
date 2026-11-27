@@ -34,7 +34,7 @@ if (path.resolve(TREE).toLowerCase() === path.resolve(MAIN).toLowerCase()) {
 	process.exit(2);
 }
 if (!existsSync(path.join(TREE, "v2", "credentials.json"))) {
-	console.error(`not logged in yet: ${path.join(TREE, "v2", "credentials.json")} missing, run the login first`);
+	console.error(`not logged in yet: ${path.join(TREE, "v2", "credentials.json")} missing. Run the login first.`);
 	process.exit(1);
 }
 

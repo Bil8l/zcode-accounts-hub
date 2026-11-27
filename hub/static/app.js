@@ -175,7 +175,7 @@ function summaryData() {
 }
 
 /* ---------- sort & filter ---------- */
-/** The account's best % left across balances, what "Ready / Low / Used up" uses. Accounts without balances rank last. */
+/** The account's best % left across balances (what "Ready / Low / Used up" uses). Accounts without balances rank last. */
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
 /** Least-left order with the accounts without balances still last. */
 const leastFrac = (k) => (k.frac < 0 ? Infinity : k.frac);
@@ -622,7 +622,7 @@ function renderAccounts() {
 	const keys = new Set(state.data.accounts.map((a) => a.key));
 	for (const key of [...state.expanded]) if (!keys.has(key)) state.expanded.delete(key);
 	if (!state.data.accounts.length) {
-		// Fresh app: nothing signed in yet, point straight at the add tab.
+		// Fresh app: nothing signed in yet, so point straight at the add tab.
 		rowCache.clear();
 		$("acct-list").innerHTML = `<div class="empty">No accounts yet.<div class="btn-row"><button class="btn btn-primary" type="button" data-goto="add">Add account</button></div></div>`;
 		return;
@@ -848,9 +848,14 @@ function showLogin(s) {
 /** The two open buttons are named after the default browser and keep their names after a click; the message line says what happened. */
 function setBrowserLabels(b) {
 	if (!b) return;
+	const privateLabel = b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "";
 	$("login-open").textContent = `Open in ${b.name}`;
-	$("login-private").textContent = b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "Private window";
-	$("login-private").hidden = !b.privateName;
+	$("login-private").textContent = privateLabel || "Private window";
+	$("login-private").hidden = !privateLabel;
+	// Step 2 names the button the user will actually see.
+	$("login-step-private").innerHTML = privateLabel
+		? `If ${esc(b.name)} is signed in to a different Z.AI account, use <b>${esc(privateLabel)}</b> instead.`
+		: "If that browser is signed in to a different Z.AI account, copy the link into a private window instead.";
 }
 /**
  * Opening the tab starts the sign-in tool in the background, so Start sign-in has its link ready (the tool needs ~2.5 s).
