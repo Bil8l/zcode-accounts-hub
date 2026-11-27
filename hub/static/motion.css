@@ -1,0 +1,240 @@
+/* motion.css — transitions.dev-style micro-interactions for the ZCode Accounts app.
+   Pairs with motion.js (window.zcaMotion); the demo lives in motion-demo.html.
+
+   Rules baked in:
+   - Animate only transform / opacity / filter. Height changes use the
+     grid-template-rows 0fr -> 1fr technique (expand) or a measured JS collapse
+     (dissolve). Never `transition: all`.
+   - Durations 120–280 ms, ease-out for entering, ease-in for leaving.
+   - prefers-reduced-motion: durations drop to <= 120 ms and movement is removed
+     (opacity-only or instant). motion.js also checks matchMedia and does the
+     same on its side.
+   - Static-capture guard: motion.js sets data-m-static on <html> when the page
+     is loaded with ?static / #...&static or carries data-static; everything
+     then renders in its final state instantly (screenshots never catch an
+     element mid-animation).
+
+   Timing lives in these custom properties so the app can retune every helper:
+*/
+:root {
+  --m-fast: 140ms;
+  --m-base: 200ms;
+  --m-slow: 260ms;
+  --m-ease-out: cubic-bezier(.2, .8, .2, 1);
+  --m-ease-in: cubic-bezier(.4, 0, 1, 1);
+
+  /* Theme aliases: the app's variables when present, fallbacks otherwise. */
+  --m-card: var(--card, #ffffff);
+  --m-fg: var(--fg, #1c1c1a);
+  --m-muted: var(--muted, #6b6b66);
+  --m-line: var(--line, #e4e3df);
+  --m-soft: var(--soft, #efeeea);
+  --m-accent: var(--accent, #3b6cf6);
+  --m-ok: var(--ok, #1f9d55);
+  --m-mid: var(--mid, #c98a12);
+  --m-low: var(--low, #d1453b);
+  --m-shadow: 0 6px 24px rgba(0, 0, 0, .16);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --m-card: var(--card, #1e1e1c);
+    --m-fg: var(--fg, #ecebe7);
+    --m-muted: var(--muted, #9a9993);
+    --m-line: var(--line, #2e2e2b);
+    --m-soft: var(--soft, #262624);
+    --m-accent: var(--accent, #6b9bff);
+    --m-ok: var(--ok, #3cc173);
+    --m-mid: var(--mid, #e0a43a);
+    --m-low: var(--low, #f06a5f);
+    --m-shadow: 0 6px 24px rgba(0, 0, 0, .5);
+  }
+}
+
+/* ---------- tabs: sliding indicator + cross-fading panels ---------- */
+
+/* motion.js adds .zca-tabs to the tablist and appends the indicator. */
+.zca-tabs { position: relative; }
+.zca-tab-indicator {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--m-accent);
+  transform-origin: 0 50%;
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Panels: motion.js adds .zca-panels to the container and .zca-panel to each
+   panel. While a panel fades out it is lifted out of the flow (.zca-leaving)
+   so both panels overlap for a true cross-fade with no layout jump. */
+.zca-panels { position: relative; }
+.zca-panel.zca-leaving {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+}
+
+/* ---------- bar fill: scaleX from the old to the new value ---------- */
+
+.zca-bar-fill {
+  width: 100%;
+  transform-origin: 0 50%;
+  transition: transform var(--m-base) var(--m-ease-out);
+  will-change: transform;
+}
+
+/* ---------- expand / collapse: grid-template-rows 0fr -> 1fr ---------- */
+
+/* Contract: .zca-expand is a wrapper with exactly ONE child (the content). */
+.zca-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--m-slow) var(--m-ease-out);
+}
+.zca-expand.zca-open { grid-template-rows: 1fr; }
+.zca-expand > * {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden; /* also keeps the content out of the tab order */
+  transition:
+    opacity var(--m-base) var(--m-ease-out),
+    visibility 0s linear var(--m-base);
+}
+.zca-expand.zca-open > * {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity var(--m-base) var(--m-ease-out) 60ms,
+    visibility 0s;
+}
+
+/* ---------- button: spinner -> check morph, reserved icon slot ---------- */
+
+/* Fixed-size slot kept in the DOM in every state so the button width never
+   jumps. In idle it is invisible but still occupies its 14px. */
+.zca-btn-ic {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  position: relative;
+  vertical-align: -2px;
+}
+.zca-btn-ic svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.zca-btn-ic .zca-spin {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  transition: opacity var(--m-fast) var(--m-ease-out);
+}
+.zca-btn-ic .zca-check {
+  opacity: 0;
+  stroke-dashoffset: 14;
+  transition: opacity 1ms linear, stroke-dashoffset 0s linear;
+}
+[data-m-state="loading"] .zca-spin {
+  opacity: 1;
+  animation: zca-rotate 700ms linear infinite;
+}
+[data-m-state="done"] .zca-spin {
+  opacity: 0;
+  transition: opacity var(--m-fast) var(--m-ease-in);
+}
+[data-m-state="done"] .zca-check {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  transition:
+    opacity 1ms linear,
+    stroke-dashoffset var(--m-base) var(--m-ease-out) 40ms;
+}
+@keyframes zca-rotate { to { transform: rotate(360deg); } }
+
+/* WAAPI-less fallback for zcaMotion.spin(iconEl, true). */
+.zca-spinning { animation: zca-rotate 800ms linear infinite; }
+
+/* ---------- toasts: rise + fade + slight scale ---------- */
+
+.zca-toast-stack {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(92%, 440px);
+  z-index: 999;
+  pointer-events: none;
+}
+.zca-toast {
+  pointer-events: auto;
+  cursor: pointer;
+  width: 100%;
+  background: var(--m-card);
+  color: var(--m-fg);
+  border: 1px solid var(--m-line);
+  border-left: 3px solid var(--m-accent);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font: 12.5px/1.45 "Segoe UI", system-ui, sans-serif;
+  box-shadow: var(--m-shadow);
+  will-change: transform, opacity;
+}
+.zca-toast.zca-kind-success { border-left-color: var(--m-ok); }
+.zca-toast.zca-kind-error { border-left-color: var(--m-low); }
+
+/* ---------- number characters (motion.js builds these spans) ---------- */
+
+.zca-ch { display: inline-block; white-space: pre; position: relative; }
+.zca-ch .zca-ch-in { display: inline-block; will-change: transform, opacity; }
+.zca-ch .zca-ch-out {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+/* ---------- reduced motion: no movement, <= 120 ms, opacity only ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --m-fast: 100ms;
+    --m-base: 110ms;
+    --m-slow: 120ms;
+    --m-ease-out: linear;
+    --m-ease-in: linear;
+  }
+  .zca-bar-fill { transition-duration: 1ms; }
+  .zca-expand { transition: grid-template-rows 1ms linear; }
+  .zca-expand > * {
+    transition: opacity var(--m-fast) linear, visibility 0s linear 1ms;
+  }
+  .zca-expand.zca-open > * {
+    transition: opacity var(--m-fast) linear 1ms, visibility 0s;
+  }
+  [data-m-state="loading"] .zca-spin { animation: none; }
+  [data-m-state="done"] .zca-check {
+    transition: opacity 1ms linear, stroke-dashoffset 1ms linear;
+  }
+  .zca-spinning { animation: none; }
+}
+
+/* ---------- static-capture guard: everything final, instantly ---------- */
+
+[data-m-static] .zca-spin,
+[data-m-static] .zca-spinning { animation: none !important; }
+[data-m-static] .zca-bar-fill,
+[data-m-static] .zca-expand,
+[data-m-static] .zca-expand > *,
+[data-m-static] [data-m-state] .zca-spin,
+[data-m-static] [data-m-state] .zca-check {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
