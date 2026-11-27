@@ -1,15 +1,15 @@
 /**
- * forecast.js — burn-rate forecast for one plan balance, shared by the app's
+ * forecast.js: burn-rate forecast for one plan balance, shared by the app's
  * front end (classic script, no imports) and Node tests (loaded with
  * vm.runInThisContext). Sets globalThis.zcaForecast = { forecast }.
  *
  * zcaForecast.forecast(samples, balance, now)
- *   samples — one balance's usage history, [[ms epoch, fraction 0..1], ...]
- *             (the history["<account key>|<balance id>"] arrays from
- *             /api/accounts), oldest first.
- *   balance — the balance object ({ period: "daily"|"one_time", periodEnd,
- *             expiresAt — seconds, remaining, total }). Optional.
- *   now     — ms epoch (defaults to Date.now()).
+ *   samples: one balance's usage history, [[ms epoch, fraction 0..1], ...]
+ *            (the history["<account key>|<balance id>"] arrays from
+ *            /api/accounts), oldest first.
+ *   balance: the balance object ({ period: "daily"|"one_time", periodEnd and
+ *            expiresAt in seconds, remaining, total }). Optional.
+ *   now:     ms epoch (defaults to Date.now()).
  *
  * Returns null when there is nothing worth showing (too few samples, too
  * short a span, or use going up), else:
@@ -66,7 +66,7 @@
 		const n = pts.length;
 		const denom = n * sxx - sx * sx;
 		const slope = denom ? (n * sxy - sx * sy) / denom : 0; // fraction per hour
-		if (slope > MIN_RATE) return null; // use is going up — nothing to forecast
+		if (slope > MIN_RATE) return null; // use is going up, nothing to forecast
 
 		const total = balance?.total > 0 ? balance.total : 0;
 		const frac = total ? balance.remaining / balance.total : pts[pts.length - 1][1];
@@ -87,7 +87,7 @@
 					: "Lasts until the refill";
 			return { ratePerHour, runsOutAt, beforeReset, label };
 		}
-		// Flat — no measurable burn in the window.
+		// Flat, no measurable burn in the window.
 		return { ratePerHour: 0, runsOutAt: null, beforeReset: false, label: oneTime ? "Won't run out before it expires" : "Lasts until the refill" };
 	}
 

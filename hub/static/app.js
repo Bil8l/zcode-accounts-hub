@@ -1,5 +1,5 @@
 /**
- * app.js — the UI of "ZCode Accounts": a summary strip, a sort/filter toolbar,
+ * app.js, the UI of "ZCode Accounts": a summary strip, a sort/filter toolbar,
  * one compact row per account (expand it for the balances with a burn-rate
  * forecast, the nickname editor, a usage chart with a range switch and a
  * hover/focus readout, plan end dates, the T3 Code status and the
@@ -77,7 +77,7 @@ function usedHtml(a) {
 	if (u.inUse) return `<span class="tag tag-live" title="Its quota went down in the last 5 minutes">In use</span>`;
 	return `<span class="row-used" title="${esc(fmtDate(u.at / 1000))}">${usedAgo(u)}</span>`;
 }
-/** Share of a balance that is left, 0–1. Without a total anything left counts as full. */
+/** Share of a balance that is left, 0 to 1. Without a total anything left counts as full. */
 const frac = (b) => (b.total > 0 ? Math.max(0, Math.min(1, b.remaining / b.total)) : b.remaining > 0 ? 1 : 0);
 /** ok / warn / bad: the only colors that carry a meaning. */
 const lowLine = () => (state.settings.lowPct ?? 20) / 100; // Settings: "Mark an account Low below"
@@ -123,22 +123,22 @@ const statusHtml = (s) => `<span class="status st-${s.tone}"><i class="dot" aria
 
 /** Why an account has no bars: [note for the row, sentence for the expanded row]. */
 const PROBLEMS = {
-	offline: ["Can't reach Z.AI", "Can't reach Z.AI just now — try <b>Refresh</b>."],
+	offline: ["Can't reach Z.AI", "Can't reach Z.AI right now. Press <b>Refresh</b> to try again."],
 	setup: ["Setup needed", "This account isn't fully set up yet."],
-	error: ["Couldn't read this account", "Couldn't read it just now — try <b>Refresh</b>."],
+	error: ["Couldn't read this account", "Couldn't read this account right now. Press <b>Refresh</b> to try again."],
 };
 function accountProblem(a) {
-	if (a.duplicateOf) return [`Same account as ${nameOf(a.duplicateOf)}`, `Same Z.AI account as <b>${esc(nameOf(a.duplicateOf))}</b> — safe to remove.`];
+	if (a.duplicateOf) return [`Same account as ${nameOf(a.duplicateOf)}`, `This is the same Z.AI account as <b>${esc(nameOf(a.duplicateOf))}</b>. You can remove it.`];
 	if (!a.ok) {
-		if (a.error === "signed_out") return ["Sign-in expired", "Sign-in expired — add it again under <b>Add account</b>."];
-		if (a.error === "not_signed_in") return ["No sign-in", "No sign-in in this folder — add it again under <b>Add account</b>."];
+		if (a.error === "signed_out") return ["Sign-in expired", "The sign-in expired. Add the account again under <b>Add account</b>."];
+		if (a.error === "not_signed_in") return ["No sign-in", "This folder has no sign-in. Add the account again under <b>Add account</b>."];
 		return PROBLEMS[a.error === "timeout" || a.error === "network" ? "offline" : a.error === "no_device_id" ? "setup" : "error"];
 	}
 	if (!balancesOf(a).length) return ["No plan on this account", "No ZCode plan on this account."];
 	return null;
 }
 
-/** One line for the card's T3 status. The provider is "ZCode · <name>" — the card header shows that name, so it isn't repeated here. */
+/** One line for the card's T3 status. The provider is "ZCode · <name>". The card header already shows that name, so it isn't repeated here. */
 function t3Text(a) {
 	if (!a.t3?.connected) return "Not in T3 Code";
 	return `Connected${a.t3.enabled === false ? " (off in T3 Code)" : ""}`;
@@ -175,7 +175,7 @@ function summaryData() {
 }
 
 /* ---------- sort & filter ---------- */
-/** The account's best % left across balances — what "Ready / Low / Used up" uses. Accounts without balances rank last. */
+/** The account's best % left across balances, what "Ready / Low / Used up" uses. Accounts without balances rank last. */
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
 /** Least-left order with the accounts without balances still last. */
 const leastFrac = (k) => (k.frac < 0 ? Infinity : k.frac);
@@ -263,7 +263,7 @@ function chartDomain(series) {
 	return { t0, t1 };
 }
 
-/** The chart as an SVG drawn at `width` px (0–100 % left, grid at 100/50/0, three time ticks — five across a week). */
+/** The chart as an SVG drawn at `width` px (0 to 100 % left, grid at 100/50/0, three time ticks, five across a week). */
 function chartSvg(a, width) {
 	const series = chartSeries(a);
 	const { t0, t1 } = chartDomain(series);
@@ -434,7 +434,7 @@ function emptyHint(a) {
 }
 
 function summaryHtml() {
-	if (!state.data) return `<div class="empty">${state.offline ? "Can't reach the app — reopen it." : "Loading…"}</div>`;
+	if (!state.data) return `<div class="empty">${state.offline ? "Can't reach the app. Close it and open it again." : "Loading…"}</div>`;
 	const { accounts, models, ready, low, nextRefill } = summaryData();
 	const tally = [];
 	if (ready) tally.push(`<b class="st-ok">${ready} ready</b>`);
@@ -497,7 +497,7 @@ ${forecastHtml}
 	return `<section class="sec"><h3 class="sec-title overline">Balances</h3>${rows}</section>`;
 }
 
-/** The expanded view's own header: the full name (nickname + original) and the rename button — or the rename editor. */
+/** The expanded view's own header: the full name (nickname + original) and the rename button, or the rename editor. */
 function acctHeadHtml(a) {
 	const name = accountName(a);
 	const orig = originalName(a);
@@ -612,7 +612,7 @@ function patchList(list, items, htmlOf, cache) {
 		prev = el;
 	}
 }
-const loadingHtml = () => `<div class="empty">${state.offline ? "Can't reach the app — reopen it." : "Loading…"}</div>`;
+const loadingHtml = () => `<div class="empty">${state.offline ? "Can't reach the app. Close it and open it again." : "Loading…"}</div>`;
 
 /* ---------- render ---------- */
 const rowCache = new Map(), connectCache = new Map();
@@ -622,7 +622,7 @@ function renderAccounts() {
 	const keys = new Set(state.data.accounts.map((a) => a.key));
 	for (const key of [...state.expanded]) if (!keys.has(key)) state.expanded.delete(key);
 	if (!state.data.accounts.length) {
-		// Fresh app: nothing signed in yet — point straight at the add tab.
+		// Fresh app: nothing signed in yet, point straight at the add tab.
 		rowCache.clear();
 		$("acct-list").innerHTML = `<div class="empty">No accounts yet.<div class="btn-row"><button class="btn btn-primary" type="button" data-goto="add">Add account</button></div></div>`;
 		return;
@@ -638,7 +638,7 @@ function renderConnect() {
 }
 /** "updated 3 min ago" and every relative time, without touching the rest. */
 function tick() {
-	$("updated").textContent = state.offline ? "app stopped — reopen it" : state.data ? "updated " + ago(state.data.at) : "loading…";
+	$("updated").textContent = state.offline ? "app stopped, open it again" : state.data ? "updated " + ago(state.data.at) : "loading…";
 	for (const el of document.querySelectorAll("[data-in]")) el.textContent = fmtIn(Number(el.dataset.in));
 }
 function renderAll() { renderSummary(); renderAccounts(); renderConnect(); tick(); }
@@ -869,7 +869,7 @@ function pollLogin() {
 	const tick = async () => {
 		const s = await api("/api/login/status").catch(() => null);
 		if (!loginTimer) return; // cancelled meanwhile
-		if (!s?.state) { stopLoginPolling(); return showLogin({ state: "failed", message: "Can't reach the app — close and reopen it." }); }
+		if (!s?.state) { stopLoginPolling(); return showLogin({ state: "failed", message: "Can't reach the app. Close it and open it again." }); }
 		const was = state.login.state;
 		showLogin(s);
 		if (s.state !== "waiting") {
@@ -883,7 +883,7 @@ function pollLogin() {
 }
 async function startLogin() {
 	const s = await api("/api/login/start", { method: "POST" }).catch(() => null);
-	showLogin(s ?? { state: "failed", message: "Can't reach the app — close and reopen it." });
+	showLogin(s ?? { state: "failed", message: "Can't reach the app. Close it and open it again." });
 	if (state.login.state === "waiting") pollLogin();
 }
 $("login-start").onclick = startLogin;

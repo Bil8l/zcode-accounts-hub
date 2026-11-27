@@ -1,5 +1,5 @@
 /**
- * demo-data.mjs — made-up accounts for ZCA_DEMO=1 (design and testing).
+ * demo-data.mjs: made-up accounts for ZCA_DEMO=1 (design and testing).
  *
  * Covers every state the window must render: the ~/.zcode account with several
  * balances (connected through T3 Code's own provider, like a real install), a
@@ -13,8 +13,8 @@ const TEN_MIN = 600_000;
 
 export function demoState(now = Date.now()) {
 	const sec = (ms) => Math.floor(ms / 1000);
-	// Daily refill always ~7 h ahead (on the hour), so every demo state — low,
-	// used up, fast burn — looks the same whatever time the demo runs at. A real
+	// Daily refill always ~7 h ahead (on the hour), so every demo state (low,
+	// used up, fast burn) looks the same whatever time the demo runs at. A real
 	// 16:00 UTC refill would make screenshots taken just after it all ~100%.
 	const refillMs = Math.ceil((now + 7 * H) / H) * H;
 	const nextRefill = sec(refillMs) - 1;
@@ -108,8 +108,8 @@ export function demoState(now = Date.now()) {
 		},
 	];
 	// Usage history for the last 7 days: one sample every 10 min for the last
-	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs) — the line
-	// jumps back up to ~100% at each refill — and one-time balances just
+	// 24 h, hourly before that. Daily balances refill ~7 h from now (see refillMs), the line
+	// jumps back up to ~100% at each refill, and one-time balances just
 	// decline steadily. acct-demo-low's GLM-5.4 balance burns fast today (its
 	// last ~3 h), so its forecast reads "runs out before the refill"; every
 	// other line stays gentle enough to last until the refill.
@@ -131,7 +131,7 @@ export function demoState(now = Date.now()) {
 					return clamp01(end + (start - end) * ((now - t) / (7 * DAY)) ** 1.2 + wobble(t, seed));
 				}
 				if (t >= curStart) {
-					// Today's window: back up to 100% at the refill, then down —
+					// Today's window: back up to 100% at the refill, then down:
 					// a straight tail into the current level (gentle on every
 					// account except the fast burn) and, when more than 3 h old,
 					// a front-loaded decline before it.

@@ -1,5 +1,5 @@
 /**
- * accounts-app.mjs — "ZCode Accounts": a small local window that lists every
+ * accounts-app.mjs, the "ZCode Accounts" app: a small local window that lists every
  * signed-in ZCode account, shows each plan balance (left %, reset/expiry, a
  * usage line over time), signs in new accounts, and gives copy-ready values
  * for adding each account to T3 Code as its own provider.
@@ -10,10 +10,10 @@
  *
  * Env:  ZCA_PORT=<n>   listen on another port (default 47321)
  *       ZCA_DEMO=1     made-up accounts from demo-data.mjs; every button is
- *                      simulated — no real sign-ins, files or T3 settings are
+ *                      simulated, no real sign-ins, files or T3 settings are
  *                      touched. Use this for design work and screenshots.
  *       ZCA_LABELS_FILE=<path>  where account nicknames are kept (default
- *                      ~/.zcode-accounts/labels.json — override only in tests).
+ *                      ~/.zcode-accounts/labels.json, override only in tests).
  *
  * Static assets: files in ./static are served at /static/<name>.
  *
@@ -99,7 +99,7 @@ function builtinTable() {
 }
 
 function discoverAccounts() {
-	// The ~/.zcode tree is just another account — listed only while signed in.
+	// The ~/.zcode tree is just another account, listed only while signed in.
 	const list = [];
 	if (existsSync(path.join(MAIN_TREE, "v2", "credentials.json"))) list.push({ key: "main", folder: null, tree: MAIN_TREE, isMain: true });
 	let names = [];
@@ -326,7 +326,7 @@ function startLogin() {
 			cleanupFolder(folder);
 			return;
 		}
-		session.message = "Signed in — preparing the account…";
+		session.message = "Signed in. Setting up the account…";
 		execFile(process.execPath, [SETUP, folder], { windowsHide: true }, async () => {
 			const tree = path.join(folder, ".zcode");
 			const res = await probe({ isMain: false, tree });
@@ -350,7 +350,7 @@ function startLogin() {
 						await connect(added.key);
 						session.message = `Added ${who} and connected it to T3 Code as "${providerName(added)}".`;
 					} catch (e) {
-						session.message = `Added ${who}. Connecting to T3 Code failed (${e.message}) — use Connect.`;
+						session.message = `Added ${who}, but it couldn't be connected to T3 Code: ${String(e.message).replace(/\.?$/, ".")} Press Connect to try again.`;
 					}
 				} else {
 					session.message = `Added ${who}. It has no ZCode plan yet, so it wasn't connected to T3 Code.`;
@@ -425,7 +425,7 @@ async function removeAccount(key) {
 	const a = await findAccount(key);
 	disconnectAccount(a);
 	if (a.isMain) {
-		// Signing out leaves ~/.zcode itself alone — the ZCode app's own config
+		// Signing out leaves ~/.zcode itself alone, the ZCode app's own config
 		// (skills, provider runtime, settings) lives there. Without credentials
 		// discovery stops listing the tree.
 		const credentials = path.join(MAIN_TREE, "v2", "credentials.json");
@@ -505,7 +505,7 @@ function openInBrowser(mode) {
 		// The named browser directly; rundll32 (the Windows default handler) only when none was found.
 		if (b.exe) launch(b.exe, [login.url]);
 		else launch("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url]);
-		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use the private button.`;
+		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use the second button.`;
 	}
 	return mode;
 }
@@ -556,7 +556,7 @@ function demoApi(req, res, url) {
 	}
 	if (p === "/api/login/warm" && post) return json(res, 200, { ok: true, browser: DEMO_BROWSER });
 	if (p === "/api/login/start" && post) {
-		demo.login = { state: "waiting", message: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the private button.", url: DEMO_LOGIN_URL, browser: DEMO_BROWSER };
+		demo.login = { state: "waiting", message: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the second button.", url: DEMO_LOGIN_URL, browser: DEMO_BROWSER };
 		// Simulate the user finishing sign-in after 6 s.
 		setTimeout(() => {
 			if (demo.login.state !== "waiting") return;
@@ -573,7 +573,7 @@ function demoApi(req, res, url) {
 		if (demo.login.state === "waiting") {
 			demo.login.message = url.searchParams.get("mode") === "private"
 				? "Opened in Chrome incognito. Sign in there with the account you want to add."
-				: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the private button.";
+				: "Opened in Chrome. Sign in there with the account you want to add. If Chrome is already signed in to another Z.AI account, use the second button.";
 		}
 		return json(res, 200, demo.login);
 	}
@@ -825,7 +825,7 @@ server.on("error", (e) => {
 	}
 });
 server.listen(PORT, "127.0.0.1", () => {
-	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE — made-up accounts)" : ""}`);
+	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE, made-up accounts)" : ""}`);
 	if (!DEMO) {
 		sweepAbandonedSignIns();
 		trimHistory();

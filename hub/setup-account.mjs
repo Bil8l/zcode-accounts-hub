@@ -1,10 +1,10 @@
 /**
- * setup-account.mjs — prepares an extra ZCode account tree so the bridge can
+ * setup-account.mjs: prepares an extra ZCode account tree so the bridge can
  * run it with ZCODE_HOME=<tree> exactly like the main account.
  *
  * Usage: node setup-account.mjs <account folder>
  *   e.g. node setup-account.mjs C:\Users\Workstation\.zcode-accounts\acct2
- *   (the tree is <account folder>\.zcode — what `zcode login` writes with
+ *   (the tree is <account folder>\.zcode, what `zcode login` writes with
  *    ZCODE_DATA_BASE_DIR=<account folder>)
  *
  * Idempotent. Never writes to the main ~/.zcode tree. What it does:
@@ -34,7 +34,7 @@ if (path.resolve(TREE).toLowerCase() === path.resolve(MAIN).toLowerCase()) {
 	process.exit(2);
 }
 if (!existsSync(path.join(TREE, "v2", "credentials.json"))) {
-	console.error(`not logged in yet: ${path.join(TREE, "v2", "credentials.json")} missing — run the login first`);
+	console.error(`not logged in yet: ${path.join(TREE, "v2", "credentials.json")} missing, run the login first`);
 	process.exit(1);
 }
 

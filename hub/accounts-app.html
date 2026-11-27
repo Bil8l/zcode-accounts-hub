@@ -50,9 +50,9 @@
 <main id="tab-add" class="panel" role="tabpanel" aria-labelledby="tab-btn-add" hidden>
 	<div class="card">
 		<ol class="steps">
-			<li>Click <b>Start sign-in</b> — the page opens in your browser.</li>
-			<li>If that browser already has this account signed in, use a <b>private window</b> instead.</li>
-			<li>Accounts with a plan connect to T3 Code automatically.</li>
+			<li>Click <b>Start sign-in</b>. The sign-in page opens in your browser.</li>
+			<li>If that browser is signed in to a different Z.AI account, use the second button. It opens a private window.</li>
+			<li>Accounts with a plan connect to T3 Code on their own. You can turn that off in Settings.</li>
 		</ol>
 		<div class="btn-row">
 			<button class="btn btn-primary" id="login-start" type="button">Start sign-in</button>
@@ -69,11 +69,11 @@
 		</div>
 		<div class="btn-row"><button class="btn" id="login-cancel" type="button" hidden>Cancel</button></div>
 	</div>
-	<p class="hint">Each account has its own sign-in; subagents, skills and plugins are shared with every account.</p>
+	<p class="hint">Every account uses your subagents, skills and plugins. Only the sign-in is separate.</p>
 </main>
 
 <main id="tab-connect" class="panel" role="tabpanel" aria-labelledby="tab-btn-connect" hidden>
-	<p class="hint">Accounts with a plan connect when added; otherwise press <b>Connect to T3 Code</b>. T3 Code lists each one as “ZCode · name” in its model menu — picking that provider in a chat moves the chat to that account.</p>
+	<p class="hint">Accounts with a plan connect when you add them. For any other account, press <b>Connect to T3 Code</b>. Each one shows up in T3 Code's model menu as "ZCode · name". Pick it in a chat to move that chat to the account.</p>
 	<div class="acct-list" id="connect-list"></div>
 </main>
 

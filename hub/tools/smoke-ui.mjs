@@ -316,6 +316,15 @@ try {
 	await evalJs(`document.getElementById('login-cancel').click()`);
 	await waitFor(`document.getElementById('login-msg').textContent.includes('cancelled')`, "sign-in to cancel");
 	check("sign-in cancels", true);
+	// Every tab is in the page (hidden ones too), so this covers all of the app's text, tooltips and screen-reader labels.
+	const dashes = await evalJs(`(() => {
+		const bad = /[\\u2014\\u2013\\u201C\\u201D]/;
+		const out = [];
+		if (bad.test(document.body.textContent)) out.push("text: " + document.body.textContent.match(new RegExp(".{0,40}" + bad.source + ".{0,20}"))?.[0]);
+		for (const el of document.querySelectorAll("[title], [aria-label]")) for (const a of ["title", "aria-label"]) if (bad.test(el.getAttribute(a) ?? "")) out.push(a + ": " + el.getAttribute(a));
+		return out;
+	})()`);
+	check("no em dashes, en dashes or curly quotes anywhere on screen", dashes.length === 0, dashes.join(" | "));
 
 	/* 7. empty state: /api/accounts with zero accounts, stubbed per navigation via the hash */
 	await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `
