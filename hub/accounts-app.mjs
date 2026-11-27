@@ -31,6 +31,13 @@ const HOME = os.homedir();
 const MAIN_TREE = path.join(HOME, ".zcode");
 const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
 const HISTORY_FILE = path.join(ACCOUNTS_ROOT, "usage-history.ndjson");
+const ACTIONS_LOG = path.join(ACCOUNTS_ROOT, "actions.log");
+/** Audit trail of every change this app makes (who/what/when), one line each. */
+function logAction(text) {
+	try {
+		appendFileSync(ACTIONS_LOG, `${new Date().toISOString()}  ${text}\n`);
+	} catch {}
+}
 const BRIDGE = path.join(HOME, "AppData", "Roaming", "npm", "node_modules", "zcode-acp-server", "dist", "index.js");
 const ZCODE_BIN = "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
 const KEYRING_HOOK = path.join(HERE, "..", "keyring-resolve.mjs");
@@ -197,6 +204,7 @@ function startLogin() {
 			} else {
 				session.state = "done";
 				const who = `${res.user?.name || "account"}${res.user?.email ? ` (${res.user.email})` : ""}`;
+				logAction(`sign-in     ${path.basename(folder)} (${who})`);
 				cache = null;
 				// Automatic connect: an account with a plan goes straight into T3 Code.
 				if (res.ok && res.balances?.length) {
@@ -253,7 +261,14 @@ async function findAccount(key) {
 
 async function connect(key) {
 	const a = await findAccount(key);
-	connectAccount(a, { displayName: `ZCode · ${a.user?.name || a.key}`, ...connectInfo() });
+	const id = connectAccount(a, { displayName: `ZCode · ${a.user?.name || a.key}`, ...connectInfo() });
+	logAction(`connect     ${a.key} (${a.user?.name ?? "?"}) -> T3 provider ${id}`);
+}
+
+async function disconnect(key) {
+	const a = await findAccount(key);
+	disconnectAccount(a);
+	logAction(`disconnect  ${a.key} (${a.user?.name ?? "?"})`);
 }
 
 async function removeAccount(key) {
@@ -261,6 +276,7 @@ async function removeAccount(key) {
 	if (a.isMain) throw new Error("The main account belongs to the ZCode app and can't be removed here");
 	disconnectAccount(a, { force: true });
 	removeAccountFiles(path.dirname(a.tree));
+	logAction(`remove      ${a.key} (${a.user?.name ?? "?"} ${a.user?.email ?? ""}) folder ${path.dirname(a.tree)}`);
 	cache = null;
 }
 
@@ -311,7 +327,7 @@ const server = http.createServer(async (req, res) => {
 			return json(res, 200, { ok: true });
 		}
 		if (url.pathname === "/api/disconnect" && req.method === "POST") {
-			disconnectAccount(await findAccount(key));
+			await disconnect(key);
 			return json(res, 200, { ok: true });
 		}
 		if (url.pathname === "/api/remove" && req.method === "POST") {

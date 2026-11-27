@@ -47,7 +47,8 @@
   .bar > div { height: 100%; border-radius: 4px; }
   .meta { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11.5px; }
   .tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--soft); color: var(--muted); margin-left: 4px; font-weight: 600; }
-  .spark { display: block; width: 100%; height: 34px; margin-top: 4px; }
+  .spark { display: block; width: 100%; height: 34px; margin-top: 6px; border-radius: 4px; }
+  .since { font-size: 10.5px; color: var(--muted); text-align: right; margin-top: 1px; }
   .empty { color: var(--muted); padding: 10px 0 2px; }
   .foot { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 11.5px; }
   .steps { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
@@ -151,13 +152,16 @@ function spark(points, from) {
   // A single reading still draws a line: it holds level until now.
   if (pts[pts.length - 1][0] < Date.now() - 1000) pts.push([Date.now(), pts[pts.length - 1][1]]);
   if (pts.length === 1) pts.unshift([from, pts[0][1]]);
-  const W = 300, H = 34, t0 = from, t1 = Math.max(Date.now(), pts[pts.length - 1][0]);
-  const x = t => ((t - t0) / (t1 - t0 || 1)) * W, y = f => 2 + (1 - f) * (H - 4);
+  // The line spans from the first recorded reading (not the whole period), so it is readable from the start.
+  const W = 300, H = 34, t0 = pts[0][0], t1 = Math.max(Date.now(), pts[pts.length - 1][0]);
+  const x = t => ((t - t0) / (t1 - t0 || 1)) * W, y = f => 4 + (1 - f) * (H - 8);
   const d = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
-  const last = pts[pts.length - 1];
-  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Quota left over time">
-    <path d="${d}" fill="none" stroke="${levelColor(last[1])}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
-  </svg>`;
+  const last = pts[pts.length - 1], color = levelColor(last[1]);
+  const since = new Date(t0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Quota left since ${since}">
+    <path d="${d}L${W},${H}L0,${H}Z" fill="${color}" opacity=".12"/>
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
+  </svg><div class="since">since ${since}</div>`;
 }
 
 /* ---------- accounts tab ---------- */
