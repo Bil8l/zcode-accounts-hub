@@ -740,12 +740,20 @@ function syncTray() {
 		// stdin is a pipe the icon watches: closing it (stopTray, or this process dying) makes the icon hide itself and exit.
 		const child = spawn("powershell.exe", ["-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "tray.ps1"), "-ParentPid", String(process.pid), "-Icon", path.join(STATIC_DIR, "icon.ico")], {
 			windowsHide: true,
-			stdio: ["pipe", "pipe", "ignore"],
+			stdio: ["pipe", "pipe", "pipe"],
 		});
 		tray = child;
 		child.on("error", () => { if (tray === child) tray = null; });
 		child.stdin.on("error", () => {});
 		child.on("exit", () => { if (tray === child) tray = null; });
+		let errBuf = "";
+		child.stderr.on("data", (d) => {
+			errBuf += d;
+			for (let i; (i = errBuf.indexOf("\n")) >= 0; errBuf = errBuf.slice(i + 1)) {
+				const line = errBuf.slice(0, i).trim();
+				if (line) logAction(`tray-err    ${line}`);
+			}
+		});
 		let buf = "";
 		child.stdout.on("data", (d) => {
 			buf += d;
@@ -754,6 +762,7 @@ function syncTray() {
 				if (word === "open") openWindow();
 				if (word === "quit") {
 					cancelLogin(); // don't leave a sign-in tool running
+					stopTray();
 					process.exit(0);
 				}
 			}
