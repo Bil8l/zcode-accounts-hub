@@ -42,7 +42,7 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
-	sort: "quota", // a key of SORTS: "quota" most % left · "use" use first · "recent" recently used · "name"
+	sort: "quota", // a key of SORTS: "quota" most % left · "least" least % left · "recent" recently used
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
@@ -196,22 +196,20 @@ function summaryData() {
 /* ---------- sort & filter ---------- */
 /** The account's best % left across balances (what "Ready / Low / Used up" uses). Accounts without balances rank last. */
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
-/** Each sort compares precomputed keys { frac, expiring, useRank, usedAt, name } (see sortedAccounts). */
+/** Each sort compares precomputed keys { frac, useRank, usedAt, name } (see sortedAccounts). */
 const SORTS = {
 	quota: (x, y) => y.frac - x.frac,
-	// The account to use next: most tokens that would expire unused (the "expire unused" row hint), then most % left.
-	use: (x, y) => y.expiring - x.expiring || y.frac - x.frac,
+	// The one that would expire first: least % left at the top; accounts without balances rank last.
+	least: (x, y) => (x.frac < 0 ? 1 : y.frac < 0 ? -1 : x.frac - y.frac),
 	// In use first, then most recently used, then never used.
 	recent: (x, y) => y.useRank - x.useRank || y.usedAt - x.usedAt,
-	name: (x, y) => x.name.localeCompare(y.name),
 };
 /** The accounts tab list, sorted per the toolbar; ties always break by name. */
 function sortedAccounts() {
 	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
-	// Keys are computed once per account: the forecast re-reads the whole history on every call.
+	// Keys are computed once per account, so every sort compares numbers, not re-derives them.
 	const keys = new Map(list.map((a) => [a, {
 		frac: bestFrac(a),
-		expiring: state.sort === "use" ? expiringTokens(a) : 0,
 		useRank: a.lastUsed?.inUse ? 2 : a.lastUsed ? 1 : 0,
 		usedAt: a.lastUsed?.at ?? 0,
 		name: accountName(a),
@@ -1112,7 +1110,7 @@ function applyHook(hook) {
 const boot = readHash();
 let stored = "accounts";
 try { stored = localStorage.getItem("tab") || "accounts"; } catch {}
-try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; else if (s === "runout") state.sort = "use"; } catch {} // "runout" was the old name of "use"
+try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; else if (s === "runout" || s === "use") state.sort = "least"; } catch {} // "runout" then "use" were the old names of the expiry sort ("least" now)
 try { state.hideNoPlan = localStorage.getItem("hideNoPlan") === "1"; } catch {}
 try { state.range = localStorage.getItem("chartRange") === "week" ? "week" : "day"; } catch {}
 const showSort = () => document.querySelectorAll("#sort-seg [data-sort]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sort === state.sort)));

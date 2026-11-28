@@ -512,10 +512,11 @@ details[open] > summary::before { margin: 2px 1px 0 2px; transform: rotate(45deg
 	.panel { padding-left: var(--s3); padding-right: var(--s3); }
 	.topbar { padding-left: var(--s3); padding-right: var(--s3); }
 	.tab { padding-left: 6px; padding-right: 6px; }
-	/* Sort: a 2 x 2 grid of buttons instead of a pill that runs off the edge. */
+	/* Sort: a grid of buttons instead of a pill that runs off the edge; an odd last one spans the row. */
 	.toolbar-field { flex: 1 1 100%; }
 	.toolbar .seg { display: grid; flex: 1; grid-template-columns: 1fr 1fr; border-radius: var(--r-3); }
 	.toolbar .seg-btn { border-radius: var(--r-2); padding: 4px 6px; }
+	.toolbar .seg-btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
 	/* Row: the name (with In use / used … ago) gets the whole first line, status and hint go under it. */
 	.row { padding-left: var(--s3); padding-right: var(--s3); column-gap: var(--s2); }
 	.row-head { flex-wrap: wrap; height: auto; min-height: 20px; row-gap: 2px; }
