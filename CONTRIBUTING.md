@@ -63,10 +63,40 @@ Re-render when you change the UI and attach the new screenshots to your PR.
 ## Releases
 
 Releases are built locally, no CI jobs involved. From a clean checkout:
-`node hub/tools/build-installers.mjs --release` builds
-`zcode-accounts-<semver>.zip` plus `SHA256SUMS.txt`, a Windows setup
-executable and a macOS app bundle, then creates the GitHub Release
-`v<semver>` with auto-generated notes via `gh`. The asset-name contract
+
+```
+node hub/tools/build-installers.mjs --release
+```
+
+builds, verifies and publishes: `zcode-accounts-<semver>.zip` plus
+`SHA256SUMS.txt`, the Windows setup executable
+(`ZCode-Accounts-Setup-<semver>.exe`) and the macOS app bundle
+(`ZCode-Accounts-<semver>-macOS.tar.gz`), then creates the GitHub Release
+`v<semver>` with auto-generated notes via `gh` (it must be signed in, and it
+refuses an existing `v<semver>` tag). Without `--release` the same command
+builds into `dist/` and stops there. The asset-name contract
 (`zcode-accounts-<semver>.zip`, `SHA256SUMS.txt`) is what the app's
 auto-update consumes. See [docs/ROADMAP.md](docs/ROADMAP.md) for how a
 release reaches the app.
+
+Honest limits of the artifacts:
+
+- The setup exe is a Node single executable: it needs Node >= 20.12 to
+  build, builds on Windows, and runs without any Node on the machine it
+  installs to. It is not code-signed: SmartScreen shows "More info, Run
+  anyway" on the first double-click.
+- The macOS bundle builds on any host (the tar carries the launcher's
+  executable bit itself), but the app inside still needs Node.js on the Mac;
+  the launcher says so when it cannot find one.
+
+The script's fast logic (parsing, naming, checksums, containers) runs in CI
+on all three platforms through `hub/tools/test-build-installers.mjs`. The
+slow full build and the scripted install run locally only:
+
+```
+ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs
+```
+
+It builds into temp folders and installs the setup exe into a temp `--dir`
+with `--no-shortcuts --no-launch --no-bridge`, so nothing outside temp is
+touched.
