@@ -14,20 +14,9 @@ run the installer itself) or unpack `ZCode-Accounts-<ver>-macOS.tar.gz` and
 double-click the app inside (macOS; Node.js is still needed on the Mac to
 run the app).
 
-One command file per system; each one downloads the newest release, sets
-everything up (app files, `zcode-acp-server` via npm, the bridge patches,
-shortcuts) and starts the app. Re-running it updates the app; accounts and
-settings in `~/.zcode-accounts` are kept. The repo is private, so an installer
-asks once for a GitHub token with read access (or set `ZCA_GITHUB_TOKEN`); it
-is kept in memory only.
-
-- **macOS:** `Install-ZCode-Accounts-macOS.command`, double-click it. The first
-  time: right-click, Open. If macOS says it has no permission, run
-  `chmod +x Install-ZCode-Accounts-macOS.command` once, then double-click.
-- **Windows:** `Install-ZCode-Accounts-Windows.cmd`, double-click it. If
-  SmartScreen asks: More info, Run anyway.
-
-Prefer setting it up by hand? The steps are under "Open the app" below.
+On macOS, unpack `ZCode-Accounts-<ver>-macOS.tar.gz` and drag the app to
+Applications. Prefer setting it up by hand? The steps are under "Open the
+app" below.
 
 ## Open the app
 
