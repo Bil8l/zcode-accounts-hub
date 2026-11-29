@@ -8,7 +8,13 @@ Runs on Windows and macOS.
 
 ## Install
 
-One installer file per system; each one downloads the newest release, sets
+Newest releases offer ready installers: download
+`ZCode-Accounts-Setup-<ver>.exe` (Windows, double-click; no Node needed to
+run the installer itself) or unpack `ZCode-Accounts-<ver>-macOS.tar.gz` and
+double-click the app inside (macOS; Node.js is still needed on the Mac to
+run the app).
+
+One command file per system; each one downloads the newest release, sets
 everything up (app files, `zcode-acp-server` via npm, the bridge patches,
 shortcuts) and starts the app. Re-running it updates the app; accounts and
 settings in `~/.zcode-accounts` are kept. The repo is private, so an installer
@@ -129,11 +135,38 @@ and the T3 patch after a T3 Code update.
 
 The repo runs CI on every PR (Windows, macOS and Linux runners, Node 20:
 syntax-check of every tracked `.mjs`, then every `hub/tools/test-*.mjs`).
-Releases are built locally, no CI jobs involved: run
-`node hub/tools/build-installers.mjs --release` and it produces
-`zcode-accounts-<semver>.zip` plus `SHA256SUMS.txt`, a double-click setup
-executable for Windows and a macOS app bundle, then publishes them on the
-GitHub Release `v<semver>` with `gh`.
+Releases are built locally, no CI jobs involved. One command builds and
+verifies everything into `dist/`:
+
+    node hub/tools/build-installers.mjs
+
+Add `--release` (the GitHub CLI must be signed in, `gh auth login`) to also
+publish every artifact on the GitHub Release `v<semver>` with auto-generated
+notes, or `--out <dir>` to build somewhere else. It builds:
+
+- `zcode-accounts-<semver>.zip`: the app tree from the committed state
+  (`git archive HEAD`), the asset the in-app auto-update installs.
+- `SHA256SUMS.txt`: a checksum line for every other artifact.
+- `ZCode-Accounts-Setup-<semver>.exe`: the Windows setup, a Node single
+  executable (Node >= 20.12, built on Windows): double-click it and it
+  installs the app per-user (no admin, `%LOCALAPPDATA%\Programs\
+  ZCodeAccounts`), adds the Desktop and Start menu shortcuts and starts the
+  app. No Node is needed to run the installer. For scripts and tests it
+  takes `--dir <path>`, `--no-shortcuts`, `--no-launch`, `--no-bridge`;
+  `--version` prints the setup version.
+- `ZCode-Accounts-<semver>-macOS.tar.gz`: the `ZCode Accounts.app` bundle
+  (Info.plist, an executable launcher, the app tree under
+  `Contents/Resources/app`). Built anywhere; the tar carries the launcher's
+  executable bit no matter which host builds it. The app inside still needs
+  Node.js on the Mac; the launcher looks on PATH and says so when it is
+  missing.
+
+Every artifact is verified before the script reports success (zip contents
+and VERSION, plist and launcher modes, the setup exe answering `--version`,
+checksums recomputed). The fast logic of the script runs in CI on all three
+platforms (`hub/tools/test-build-installers.mjs`); the slow full build and
+the scripted install are exercised locally with
+`ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs`.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, running the app and tests,
   screenshots, branch naming, the PR checklist.
