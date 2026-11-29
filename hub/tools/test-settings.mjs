@@ -20,7 +20,7 @@ const check = (name, cond, extra = "") => {
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 try {
-	check("no file: defaults (tray on, 1 min, Windows start off, auto-connect on, Low below 20%)", same(readSettings(), { closeToTray: true, refreshSec: 60, startWithWindows: false, autoConnect: true, lowPct: 20 }), JSON.stringify(readSettings()));
+	check("no file: defaults (tray on, 1 min, Windows start off, auto-connect on, auto-update on, Low below 20%)", same(readSettings(), { closeToTray: true, refreshSec: 60, startWithWindows: false, autoConnect: true, autoUpdate: true, lowPct: 20 }), JSON.stringify(readSettings()));
 	check("query-string values are understood", same(clean({ closeToTray: "false", refreshSec: "300", lowPct: "10" }), { closeToTray: false, refreshSec: 300, lowPct: 10 }));
 	check("out-of-range and unknown values are dropped", same(clean({ refreshSec: "7", lowPct: "abc", startWithWindows: "yes", bogus: 1 }), {}));
 	const after = writeSettings({ refreshSec: "120", autoConnect: "false", nonsense: "x" });

@@ -40,6 +40,7 @@ import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { autoStatus, connectAccount, connectAuto, disconnectAccount, disconnectAuto, t3Status } from "./t3-connect.mjs";
 import { ACCOUNTS_ROOT, BRIDGE, HISTORY_DAYS, HISTORY_FILE, MAIN_TREE, probe, probeAccounts, readHistory, ZCODE_BIN } from "./accounts.mjs";
 import { clean as cleanSettings, DEFAULTS, readSettings, writeSettings } from "./settings.mjs";
+import { checkUpdate, consumePendingUpdate, installUpdate, restartApp, updateStatus } from "./updater.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ZCA_PORT) || 47321;
@@ -605,6 +606,31 @@ const server = http.createServer(async (req, res) => {
 	}
 	if (DEMO) return demoApi(req, res, url);
 	try {
+		// Self-update (updater.mjs). Demo mode returned above, so a demo window
+		// never reaches these: no update UI, no update network calls.
+		if (url.pathname.startsWith("/api/update/")) {
+			if (url.pathname === "/api/update/status") return json(res, 200, updateStatus());
+			if (url.pathname === "/api/update/check" && req.method === "POST") return json(res, 200, await checkUpdate());
+			if (url.pathname === "/api/update/apply" && req.method === "POST") {
+				// The swap renames the app directory: let go of the helpers that run
+				// with their cwd inside it. Both come back on their own after the
+				// restart (syncTray at start); the swap defers to that start anyway
+				// when something else keeps the folder busy.
+				stopTray();
+				dropStandby();
+				return json(res, 200, installUpdate());
+			}
+			if (url.pathname === "/api/update/restart" && req.method === "POST") {
+				json(res, 200, { ok: true });
+				// Let the answer reach the page first, then hand the port over.
+				setTimeout(() => {
+					try { stopTray(); } catch {}
+					try { restartApp({ server }); } catch {}
+				}, 300);
+				return;
+			}
+			return json(res, 404, { error: "not found" });
+		}
 		if (url.pathname === "/api/accounts") {
 			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
 			const t3 = t3Status(accounts);
@@ -789,7 +815,10 @@ function openWindow() {
 	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
 	const target = `http://127.0.0.1:${PORT}/`;
 	if (edge) {
-		const profile = path.join(HERE, "window-profile");
+		// The profile lives outside the app tree: a running window would hold the
+		// app directory open and block the self-update swap. Demo keeps its
+		// throwaway profile in the tree, since demo mode touches no real files.
+		const profile = path.join(DEMO ? HERE : ACCOUNTS_ROOT, "window-profile");
 		spawn(edge, [`--app=${target}`, "--window-size=480,820", `--user-data-dir=${profile}`, "--no-first-run"], { detached: true, stdio: "ignore" }).unref();
 	} else {
 		spawn("cmd", ["/c", "start", "", target], { detached: true, stdio: "ignore", windowsHide: true }).unref();
@@ -806,7 +835,14 @@ process.on("exit", () => {
 	stopTray(); // the pipe also closes by itself when this process ends, so the icon goes either way
 });
 
+let listenRetries = 0;
 server.on("error", (e) => {
+	if (e.code === "EADDRINUSE" && process.env.ZCA_UPDATER_RESTART === "1" && listenRetries++ < 10) {
+		// A self-update restart hands the port over: the old copy may still be
+		// letting go, so try again before giving up on it.
+		setTimeout(() => server.listen(PORT, "127.0.0.1"), 1000);
+		return;
+	}
 	if (e.code === "EADDRINUSE") {
 		// Already running (maybe in the tray): just bring up another window on it.
 		if (!NO_OPEN) openWindow();
@@ -819,6 +855,9 @@ server.on("error", (e) => {
 server.listen(PORT, "127.0.0.1", () => {
 	console.log(`ZCode Accounts on http://127.0.0.1:${PORT}/${DEMO ? "  (DEMO MODE, made-up accounts)" : ""}`);
 	if (!DEMO) {
+		const deferredSwap = consumePendingUpdate(); // finish a swap deferred by applyUpdate (something held the app folder open)
+		if (deferredSwap.applied) logAction(`update      finished the deferred swap at start -> ${deferredSwap.version}`);
+		else if (deferredSwap.error) logAction(`update      deferred swap still blocked: ${deferredSwap.error}`);
 		sweepAbandonedSignIns();
 		trimHistory();
 		readAccounts(true).catch(() => {}); // first reading; it schedules the next one
