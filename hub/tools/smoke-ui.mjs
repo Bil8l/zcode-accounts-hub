@@ -594,6 +594,29 @@ try {
 	check("zero console errors", consoleErrors.length === 0, consoleErrors.join(" | ").slice(0, 400));
 	check("no alert() dialogs ever opened", dialogCount === 0, `${dialogCount} dialog(s)`);
 
+	/* 11. self-update handover: the copy a restart spawns takes the port while the
+	   old window stays open and its page reloads itself, so the handover copy must
+	   boot and serve without opening a window of its own. */
+	{
+		const handoverPort = APP_PORT + 1;
+		const handover = spawn(process.execPath, [path.join(HUB, "accounts-app.mjs"), "--no-open"], {
+			env: { ...process.env, ZCA_DEMO: "1", ZCA_PORT: String(handoverPort), ZCA_UPDATER_RESTART: "1" },
+			stdio: ["ignore", "ignore", "inherit"],
+		});
+		try {
+			let page = "";
+			for (let i = 0; i < 50 && !page; i++) {
+				try { const r = await fetch(`http://127.0.0.1:${handoverPort}/`); if (r.ok) page = await r.text(); } catch {}
+				if (!page) await sleep(200);
+			}
+			const token = (page.match(/ZCA_TOKEN = "([0-9a-f]+)"/) ?? [])[1];
+			const ping = token ? await (await fetch(`http://127.0.0.1:${handoverPort}/api/ping`, { headers: { "x-app-token": token } })).json() : null;
+			check("the self-update handover copy boots and serves the handed-over port", ping?.ok === true, page.slice(0, 120));
+		} finally {
+			handover.kill();
+		}
+	}
+
 	console.log(failures.length ? `\n${failures.length} check(s) failed:\n- ${failures.join("\n- ")}` : `\nAll ${passed} smoke checks passed.`);
 	process.exitCode = failures.length ? 1 : 0;
 } catch (e) {
