@@ -137,7 +137,8 @@ try {
 	check("and the switcher keeps running", s3.p.exitCode === null);
 	/* killed outright: the watcher ends the bridge */
 	const pid3 = runs().at(-1)?.pid;
-	spawnSync("taskkill", ["/PID", String(s3.p.pid), "/F"], { stdio: "ignore", windowsHide: true });
+	if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(s3.p.pid), "/F"], { stdio: "ignore", windowsHide: true });
+	else { try { s3.p.kill("SIGKILL"); } catch {} }
 	let gone = false;
 	for (let i = 0; i < 30 && !gone; i++) { await sleep(200); gone = !alive(pid3); }
 	check("a killed switcher's bridge is ended by the watcher", gone, `bridge ${pid3} still alive`);
