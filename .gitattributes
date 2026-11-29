@@ -1,0 +1,45 @@
+# Normalize line endings. Git stores LF in the index; text files are checked
+# out with LF, Windows-only PowerShell scripts with CRLF. Binary files are
+# detected automatically and left alone.
+
+* text=auto
+*.mjs text eol=lf
+*.ps1 text eol=crlf
+
+# The macOS launcher must keep Unix line endings on every checkout.
+*.command text eol=lf
+*.sh text eol=lf
+
+# Windows batch files want CRLF everywhere.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# ---- Release zip ----
+# Release builds use `git archive`, which includes tracked files only and
+# leaves out everything marked export-ignore below, plus untracked dev
+# artifacts (.scratch/, logs/, .screens/, lessons/, reference/,
+# doramonitor-audit.html, finalize-log.txt, ...). Keep this list in sync
+# with what users should receive in a release download.
+
+# CI, templates and repo hygiene are dev-only
+/.github/ export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+
+# Dev-only tooling at the repo root (patch scripts and the T3 finalize
+# runner). NOTE: keyring-resolve.mjs deliberately STAYS: the app uses it
+# as the ZCode CLI sign-in hook.
+/patch-t3-nightly.mjs export-ignore
+/patch-zcode-acp-server.mjs export-ignore
+/set-model-context-window.mjs export-ignore
+/run-finalize.vbs export-ignore
+
+# Defensive: these are untracked dev artifacts today (git archive would not
+# include them anyway) but must never ship if they ever get committed.
+/.scratch/ export-ignore
+/lessons/ export-ignore
+/reference/ export-ignore
+/logs/ export-ignore
+/.screens/ export-ignore
+/doramonitor-audit.html export-ignore
+/finalize-log.txt export-ignore

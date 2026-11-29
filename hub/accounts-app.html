@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZCode Accounts</title>
 <link rel="icon" href="/static/icon.svg">
-<script>window.ZCA_TOKEN = "__TOKEN__";</script>
+<script>window.ZCA_TOKEN = "__TOKEN__"; window.ZCA_PLATFORM = "__PLATFORM__";</script>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/motion.css">
 </head>
@@ -82,7 +82,7 @@
 <main id="tab-settings" class="panel" aria-label="Settings" hidden>
 	<div class="card settings" id="settings-form">
 		<div class="set-row">
-			<div class="set-text"><span class="set-name" id="set-close">When I close the window</span><span class="hint">In the tray the app keeps checking quotas, so "In use" and the forecasts stay current.</span></div>
+			<div class="set-text"><span class="set-name" id="set-close">When I close the window</span><span class="hint" id="set-close-hint">In the tray the app keeps checking quotas, so "In use" and the forecasts stay current.</span></div>
 			<div class="seg" role="group" aria-labelledby="set-close">
 				<button class="seg-btn" type="button" data-set="closeToTray" data-val="true">Keep in tray</button>
 				<button class="seg-btn" type="button" data-set="closeToTray" data-val="false">Quit</button>
@@ -114,7 +114,12 @@
 			<span class="set-text"><span class="set-name">Connect new accounts to T3 Code</span><span class="hint">Accounts with a plan show up in T3 Code as soon as you add them.</span></span>
 			<input type="checkbox" data-set="autoConnect">
 		</label>
+		<label class="set-row set-check" id="set-row-autoupdate">
+			<span class="set-text"><span class="set-name">Check for updates automatically</span><span class="hint">Looks for a new app version at start and every 6 hours.</span></span>
+			<input type="checkbox" data-set="autoUpdate">
+		</label>
 	</div>
+	<div id="updates-card" hidden></div>
 	<p class="hint set-status" id="settings-status" role="status"></p>
 </main>
 </div>

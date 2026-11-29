@@ -18,10 +18,12 @@
  *   defaults: GLM-5.3-Flash  account:zai-start-plan  1000000
  */
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const [modelId = "GLM-5.3-Flash", providerId = "account:zai-start-plan", windowArg] = process.argv.slice(2);
 const contextWindow = Number(windowArg ?? 1000000);
-const configPath = "C:\\Users\\Workstation\\.zcode\\v2\\provider_config.json";
+const configPath = path.join(os.homedir(), ".zcode", "v2", "provider_config.json");
 
 if (!existsSync(configPath)) {
 	console.error("PATCH ABORTED: " + configPath + " not found");

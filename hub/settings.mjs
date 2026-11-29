@@ -18,6 +18,7 @@ export const CHOICES = {
 	refreshSec: [60, 30, 120, 300, 600],
 	startWithWindows: [false, true],
 	autoConnect: [true, false], // new accounts with a plan join T3 Code on their own
+	autoUpdate: [true, false], // look for a new app version (GitHub Releases) at start and every 6 h
 	lowPct: [20, 10, 30], // below this % left an account reads "Low"
 };
 export const DEFAULTS = Object.fromEntries(Object.entries(CHOICES).map(([k, v]) => [k, v[0]]));

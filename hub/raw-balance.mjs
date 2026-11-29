@@ -1,4 +1,4 @@
-const D = "file:///C:/Users/Workstation/AppData/Roaming/npm/node_modules/zcode-acp-server/dist/";
+import { BRIDGE_DIST_URL as D } from "./paths.mjs";
 const { readZcodeAccountAuth } = await import(D + "quota/startplan.js");
 const auth = readZcodeAccountAuth();
 if (!auth) { console.log("no auth"); process.exit(0); }

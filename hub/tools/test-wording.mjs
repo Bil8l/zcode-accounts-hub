@@ -12,9 +12,10 @@ import { fileURLToPath } from "node:url";
 
 const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const FILES = [
-	"accounts-app.html", "accounts-app.mjs", "t3-connect.mjs", "labels.mjs", "demo-data.mjs", "settings.mjs", "usage.mjs",
-	"tray.ps1", "ZCode Accounts.vbs", "balance-probe.mjs", "accounts.mjs", "auto-bridge.mjs", "auto-pick.mjs", "used-up.mjs", "quota-error.mjs", "safe-remove.mjs", "setup-account.mjs", "screenshot.mjs",
+	"accounts-app.html", "accounts-app.mjs", "t3-connect.mjs", "labels.mjs", "demo-data.mjs", "settings.mjs", "usage.mjs", "paths.mjs",
+	"tray.ps1", "ZCode Accounts.vbs", "ZCode Accounts.command", "balance-probe.mjs", "accounts.mjs", "auto-bridge.mjs", "auto-pick.mjs", "used-up.mjs", "quota-error.mjs", "safe-remove.mjs", "setup-account.mjs", "screenshot.mjs",
 	"static/app.js", "static/app.css", "static/forecast.js", "static/rank.js",
+	"../Install-ZCode-Accounts-macOS.command", "../Install-ZCode-Accounts-Windows.cmd",
 	"../README.md",
 ];
 const BAD = /[—–“”‘’]/;

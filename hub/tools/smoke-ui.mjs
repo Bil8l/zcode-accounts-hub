@@ -44,7 +44,7 @@ await new Promise((resolve, reject) => {
 });
 console.log(`demo server on http://127.0.0.1:${APP_PORT}`);
 
-const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
+const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"].find(existsSync);
 if (!edge) throw new Error("Microsoft Edge not found");
 const profile = mkdtempSync(path.join(tmpdir(), "zca-smoke-"));
 const browser = spawn(edge, [
