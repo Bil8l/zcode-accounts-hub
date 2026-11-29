@@ -19,7 +19,7 @@
  * Usage: node hub/tools/test-build-installers.mjs   (exit code 0 = all passed)
  *        ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -407,6 +407,37 @@ function makeStoreZip(entries) {
 			check("setup exe: re-running over the same --dir works (update in place)", (() => {
 				const r2 = spawnSync(setupPath, ["--dir", installDir, "--no-shortcuts", "--no-launch", "--no-bridge"], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
 				return r2.status === 0 && existsSync(path.join(installDir, "hub", "accounts-app.mjs"));
+			})());
+			check("setup exe: a half-written install is recovered", (() => {
+				const half = path.join(tmp, "installed-half");
+				mkdirSync(path.join(half, "hub"), { recursive: true });
+				writeFileSync(path.join(half, "VERSION"), "0.0.9\n");
+				writeFileSync(path.join(half, "README.md"), "old tree left behind by an interrupted run\n");
+				const r3 = spawnSync(setupPath, ["--dir", half, "--no-shortcuts", "--no-launch", "--no-bridge"], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
+				return r3.status === 0 && readFileSync(path.join(half, "VERSION"), "utf8").trim() === version &&
+					existsSync(path.join(half, "hub", "accounts-app.mjs"));
+			})());
+			check("setup exe: a foreign directory is refused without touching it", (() => {
+				const foreign = path.join(tmp, "foreign");
+				mkdirSync(foreign, { recursive: true });
+				writeFileSync(path.join(foreign, "user-file.txt"), "keep me\n");
+				const r4 = spawnSync(setupPath, ["--dir", foreign, "--no-shortcuts", "--no-launch", "--no-bridge"], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
+				return r4.status !== 0 && readFileSync(path.join(foreign, "user-file.txt"), "utf8") === "keep me\n";
+			})());
+			check("setup exe: a running app is stopped, then the install completes", (() => {
+				const held = path.join(tmp, "installed-held");
+				mkdirSync(path.join(held, "hub"), { recursive: true });
+				writeFileSync(path.join(held, "VERSION"), "0.0.9\n");
+				// a stand-in app server: its command line carries the install dir
+				// and its cwd holds the tree open, the way the real app did
+				const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e6)", held], { cwd: path.join(held, "hub"), stdio: "ignore", windowsHide: true });
+				try {
+					const r5 = spawnSync(setupPath, ["--dir", held, "--no-shortcuts", "--no-launch", "--no-bridge"], { windowsHide: true, encoding: "utf8", timeout: 120_000 });
+					return r5.status === 0 && readFileSync(path.join(held, "VERSION"), "utf8").trim() === version &&
+						existsSync(path.join(held, "hub", "accounts-app.mjs"));
+				} finally {
+					try { holder.kill(); } catch { /* the setup already stopped it */ }
+				}
 			})());
 		} else {
 			console.log("setup exe checks skipped: they run on Windows (the SEA exe builds there)");
