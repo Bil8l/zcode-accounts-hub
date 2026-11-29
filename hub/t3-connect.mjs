@@ -26,7 +26,7 @@ const envValue = (inst, name) => {
 };
 const norm = (p) => (p ? path.resolve(p).toLowerCase() : "");
 const isZcodeBridge = (inst) =>
-	inst?.driver === "acpRegistry" && (inst.config?.commandArgs ?? []).some((a) => /zcode-acp-server/i.test(String(a)));
+	inst?.driver === "acpRegistry" && !/auto-bridge\.mjs$/i.test(String(inst.config?.commandArgs?.[0] ?? "")) && (inst.config?.commandArgs ?? []).some((a) => /zcode-acp-server/i.test(String(a)));
 
 export function instanceIdFor(accountKey) {
 	const slug = accountKey.replace(/[^a-zA-Z0-9_-]/g, "").replace(/^[^a-zA-Z]+/, "") || "account";
@@ -109,6 +109,47 @@ export function connectAccount(account, { displayName, bridge, zcodeBin }) {
 		};
 	});
 	return id;
+}
+
+/* ---------- "ZCode · Auto": one provider that picks the account per chat (auto-bridge.mjs) ---------- */
+export const AUTO_ID = "zcodeAuto";
+export const AUTO_NAME = "ZCode · Auto";
+
+/** { connected, enabled } for the Auto provider. It runs auto-bridge.mjs, never the bridge itself, so the per-account rules above never see it. */
+export function autoStatus() {
+	if (!existsSync(T3_SETTINGS)) return { connected: false };
+	try {
+		const inst = readSettings().json.providerInstances?.[AUTO_ID];
+		return inst ? { connected: true, enabled: inst.enabled !== false, displayName: inst.displayName ?? AUTO_NAME } : { connected: false };
+	} catch {
+		return { connected: false };
+	}
+}
+
+/** Add (or refresh) the Auto provider. No ZCODE_HOME: the switcher sets it per chat. */
+export function connectAuto({ script, zcodeBin }) {
+	writeSettings((json) => {
+		json.providerInstances ??= {};
+		json.providerInstances[AUTO_ID] = {
+			driver: "acpRegistry",
+			displayName: AUTO_NAME,
+			enabled: true,
+			environment: [{ name: "ZCODE_BIN", value: zcodeBin, sensitive: false }],
+			config: { source: "local", commandPath: "node", commandArgs: [script] },
+		};
+	});
+	return AUTO_ID;
+}
+
+/** Remove the Auto provider (and its favorite / model preference). The per-account providers stay. */
+export function disconnectAuto() {
+	if (!autoStatus().connected) return false;
+	writeSettings((json) => {
+		delete json.providerInstances[AUTO_ID];
+		if (Array.isArray(json.favorites)) json.favorites = json.favorites.filter((f) => f?.provider !== AUTO_ID);
+		if (json.providerModelPreferences) delete json.providerModelPreferences[AUTO_ID];
+	});
+	return true;
 }
 
 /**

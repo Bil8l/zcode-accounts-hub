@@ -364,6 +364,22 @@ try {
 	await evalJs(`document.querySelector('#connect-list [data-acct="acct-demo-low"] [data-act="disconnect"]').click()`);
 	await waitFor(`document.querySelector('#connect-list [data-acct="acct-demo-low"] .conn-t3-text')?.textContent === 'Not in T3 Code'`, "disconnect to finish");
 	check("disconnect raises an info toast", await evalJs(`!!document.querySelector('.zca-toast.zca-kind-info')`));
+	// ZCode · Auto: a card above the accounts, connected in the demo, with its switch log.
+	const autoText = () => evalJs(`document.querySelector('#auto-card .conn-t3-text')?.textContent ?? ""`);
+	check("the Auto card sits above the account cards", await evalJs(`(() => { const a = document.getElementById('auto-card'), l = document.getElementById('connect-list'); return !!a.querySelector('.card') && !!(a.compareDocumentPosition(l) & Node.DOCUMENT_POSITION_FOLLOWING); })()`));
+	check("the Auto card shows it is connected", (await autoText()) === "Connected", await autoText());
+	await evalJs(`document.querySelector('#auto-card details').open = true`);
+	const autoLog = await evalJs(`[...document.querySelectorAll('#auto-card .auto-log li')].map(li => li.textContent)`);
+	check("the switch log names accounts, newest first", autoLog.length === 3 && /New chat on Stock B_First/.test(autoLog[0]) && /Mira the Burner used up\. Next chats go to Stock B_First/.test(autoLog[1]) /* the nickname set above */, JSON.stringify(autoLog));
+	await evalJs(`document.querySelector('#auto-card [data-act="auto-disconnect"]').click()`);
+	await waitFor(`document.querySelector('#auto-card .conn-t3-text')?.textContent === 'Not in T3 Code'`, "Auto disconnect to finish");
+	check("Disconnect turns Auto off, with a Connect button back", await evalJs(`!!document.querySelector('#auto-card [data-act="auto-connect"]')`));
+	await waitFor(`document.activeElement?.dataset?.act === 'auto-connect'`, "focus on the new Connect button", 2500).catch(() => {});
+	check("keyboard focus moves to the new Connect button", (await evalJs(`document.activeElement?.dataset?.act ?? document.activeElement?.tagName`)) === "auto-connect", await evalJs(`document.activeElement?.dataset?.act ?? document.activeElement?.tagName`));
+	check("an open switch log stays open across the rebuild", await evalJs(`!!document.querySelector('#auto-card details[open]')`));
+	await evalJs(`document.querySelector('#auto-card [data-act="auto-connect"]').click()`);
+	await waitFor(`document.querySelector('#auto-card .conn-t3-text')?.textContent === 'Connected'`, "Auto connect to finish");
+	check("Connect turns Auto back on", true);
 	await evalJs(`document.getElementById('tab-btn-accounts').click()`);
 	await evalJs(`document.querySelector('[data-acct="acct-demo-low"] [data-rename]').click()`);
 	await evalJs(`(() => { const i = document.querySelector('.rename-input'); i.value = ''; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
