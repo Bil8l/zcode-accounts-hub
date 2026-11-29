@@ -4,7 +4,8 @@
  * forecast, the nickname editor, a usage chart with a range switch and a
  * hover/focus readout, plan end dates, the T3 Code status and the
  * Connect / Disconnect / Remove actions), plus the "Add account" and "Connect
- * to T3 Code" tabs. Plain browser script, no build step.
+ * to T3 Code" tabs and an Updates card in Settings (one-click self-update,
+ * never shown in demo mode). Plain browser script, no build step.
  *
  * Structure: one `state` object; render functions that return an HTML string
  * per section; and keyed lists that replace only the rows whose HTML changed,
@@ -49,6 +50,7 @@ const state = {
 	autoLogOpen: false, // the Auto card's "Recent switches" is open (kept across refreshes)
 	loading: false, // a load() is in flight
 	settings: { lowPct: 20 }, // /api/settings answer (the server keeps them)
+	update: null, // last /api/update/status answer (hidden entirely in demo mode)
 };
 
 /* ---------- formatting ---------- */
@@ -1075,6 +1077,135 @@ $("settings-form").addEventListener("change", (e) => {
 // aria-pressed, not `hidden`: a panel stays visible for a moment while it fades out.
 $("settings-btn").onclick = () => showTab($("settings-btn").getAttribute("aria-pressed") === "true" ? lastTab : "settings");
 
+/* ---------- updates (updater.mjs on the server; hidden entirely in demo mode) ---------- */
+const ICON_UPDATE = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>';
+/** The line under the card title: this app's version and what the flow is doing. */
+function updateLine(u) {
+	const v = u.currentVersion ?? "0.0.0-dev";
+	if (u.state === "checking") return "Looking for a new version…";
+	if (u.state === "downloading") return `Downloading ${u.latestVersion}…`;
+	if (u.state === "installing") return "Installing…";
+	if (u.state === "restarting") return "Restarting the app…";
+	if (u.state === "ready-restart") return `Version ${u.latestVersion} is installed. Restart to switch to it.`;
+	if (u.state === "available") return `Version ${u.latestVersion} is available (this app runs ${v})`;
+	if (u.state === "up-to-date") return `Version ${v}, the latest release`;
+	return `Version ${v}`;
+}
+const UPDATE_TAGS = { "up-to-date": ["ok", "Up to date"], "ready-restart": ["ok", "Installed"], available: ["warn", "Update available"], error: ["bad", "Failed"] };
+function renderUpdateCard() {
+	const u = state.update ?? { state: "idle" };
+	const busy = u.state === "checking" || u.state === "downloading" || u.state === "installing" || u.state === "restarting";
+	const check = `<button class="btn" type="button" data-upd="check"${busy ? " disabled" : ""}>${u.state === "checking" ? "Checking…" : "Check for updates"}</button>`;
+	const install = u.state === "available"
+		? `<button class="btn btn-primary" type="button" data-upd="install">Download &amp; install</button>`
+		: u.state === "downloading" ? `<button class="btn btn-primary" type="button" disabled>Downloading…</button>`
+		: u.state === "installing" ? `<button class="btn btn-primary" type="button" disabled>Installing…</button>` : "";
+	const restart = u.state === "ready-restart" ? `<button class="btn btn-primary" type="button" data-upd="restart">Restart to update</button>` : "";
+	const tag = UPDATE_TAGS[u.state] ? `<span class="status st-${UPDATE_TAGS[u.state][0]}"><i class="dot" aria-hidden="true"></i>${UPDATE_TAGS[u.state][1]}</span>` : "";
+	const note = [];
+	if (u.state === "ready-restart") {
+		note.push(u.pending
+			? `Something was holding the app folder open, so the swap finishes at the next start${u.pendingError ? ` (${u.pendingError})` : ""}.`
+			: "The app closes, finishes the update and comes back on its own; this page reloads afterwards.");
+	}
+	if (u.state === "error" && u.error) note.push(u.error);
+	patch($("updates-card"), `<section class="card upd-card">
+<div class="conn-head"><span class="avatar avatar-lg upd-avatar" aria-hidden="true">${ICON_UPDATE}</span><div class="conn-who"><div class="conn-name"><span>Updates</span></div><div class="conn-mail">${esc(updateLine(u))}</div></div>${tag}</div>
+<div class="btn-row">${check}${install}${restart}</div>
+${note.length ? `<p class="upd-note${u.state === "error" ? " is-error" : ""}">${esc(note.join(" "))}</p>` : ""}
+</section>`);
+}
+async function checkForUpdate() {
+	if (["checking", "downloading", "installing"].includes(state.update?.state)) return;
+	state.update = { ...state.update, state: "checking" };
+	renderUpdateCard();
+	const r = await api("/api/update/check", { method: "POST" }).catch((err) => ({ state: "error", error: String(err?.message ?? err) }));
+	state.update = r;
+	renderUpdateCard();
+}
+/** One click: download, verify, swap. The server moves the status along; the page polls it. */
+let updatePoll = null;
+async function installUpdateFlow() {
+	const r = await api("/api/update/apply", { method: "POST" }).catch((err) => ({ error: String(err?.message ?? err) }));
+	if (r.error && r.state === undefined) {
+		state.update = { ...state.update, state: "error", error: r.error };
+		renderUpdateCard();
+		return;
+	}
+	state.update = r;
+	renderUpdateCard();
+	clearTimeout(updatePoll);
+	const deadline = Date.now() + 240_000; // a download that outlives this is stuck: stop polling, show the failure
+	const poll = async () => {
+		const s = await api("/api/update/status").catch(() => null);
+		if (s) {
+			state.update = s;
+			renderUpdateCard();
+			if (s.state === "ready-restart" || s.state === "error") return;
+		}
+		if (Date.now() > deadline) {
+			state.update = { ...state.update, state: "error", error: "The update didn't finish. Check for updates and try again." };
+			renderUpdateCard();
+			return;
+		}
+		updatePoll = setTimeout(poll, 1000);
+	};
+	updatePoll = setTimeout(poll, 1000);
+}
+/** Restart into the fresh tree: the old copy exits, a new one takes the port, then this page reloads (fresh token, fresh code). */
+async function restartAppFlow() {
+	clearTimeout(updatePoll); // an install poll has nowhere left to go once the app exits
+	state.update = { ...state.update, state: "restarting" };
+	renderUpdateCard();
+	const r = await api("/api/update/restart", { method: "POST" }).catch(() => null);
+	if (!r?.ok) {
+		state.update = { ...state.update, state: "error", error: "The app didn't restart. Close it and open it again." };
+		renderUpdateCard();
+		return;
+	}
+	const t0 = Date.now();
+	let sawDown = false; // the new server counts only after the old one went away, never in its last moments
+	const wait = async () => {
+		try {
+			const res = await fetch("/", { cache: "no-store" });
+			if (res.ok && sawDown) return location.reload();
+		} catch {
+			sawDown = true;
+		}
+		if (Date.now() - t0 > 30_000) {
+			state.update = { ...state.update, state: "error", error: "The app didn't come back after the restart. Close it and open it again." };
+			renderUpdateCard();
+			return;
+		}
+		setTimeout(wait, 800);
+	};
+	setTimeout(wait, 1200);
+}
+$("updates-card").addEventListener("click", (e) => {
+	const b = e.target.closest("[data-upd]");
+	if (!b || b.disabled) return;
+	if (b.dataset.upd === "check") checkForUpdate().catch(() => {});
+	else if (b.dataset.upd === "install") installUpdateFlow();
+	else if (b.dataset.upd === "restart") restartAppFlow();
+});
+/** The card and its auto-check (at start and every 6 h, per the autoUpdate setting). Demo mode gets neither. */
+let updaterBooted = false;
+async function initUpdater() {
+	if (updaterBooted) return;
+	updaterBooted = true;
+	const demo = !!state.data?.demo;
+	$("set-row-autoupdate").hidden = demo;
+	if (demo) return;
+	state.update = await api("/api/update/status").catch(() => ({ state: "idle" }));
+	renderUpdateCard();
+	$("updates-card").hidden = false;
+	// Auto-check unless an install already sits at "restart needed", so don't lose it.
+	if (state.settings.autoUpdate !== false && !["available", "ready-restart"].includes(state.update.state)) checkForUpdate().catch(() => {});
+	setInterval(() => {
+		if (!document.hidden && state.settings.autoUpdate !== false) checkForUpdate().catch(() => {});
+	}, 6 * 3600 * 1000);
+}
+
 /* ---------- add account (sign-in) ---------- */
 let loginTimer = null;
 function showLogin(s) {
@@ -1208,12 +1339,13 @@ window.addEventListener("resize", () => fitCharts());
 setInterval(tick, 5000);
 setInterval(() => api("/api/ping").catch(() => {}), 20000);
 api("/api/login/status").then((s) => { showLogin(s); if (s?.state === "waiting") pollLogin(); }).catch(() => {});
-api("/api/settings").then((s) => {
+const firstSettings = api("/api/settings").then((s) => {
 	if (!s || s.error) return;
 	state.settings = s;
 	renderSettings();
 	if (state.data) { renderSummary(); renderAccounts(); } // the Low line may differ from the default
 }).catch(() => {});
 renderAll();
-load(false).then(() => applyHook(boot.hook));
+const firstLoad = load(false).then(() => applyHook(boot.hook));
+Promise.all([firstLoad, firstSettings]).then(initUpdater); // the demo flag (first load) decides whether the updater exists at all
 })();

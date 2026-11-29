@@ -517,6 +517,12 @@ details[open] > summary::before { margin: 2px 1px 0 2px; transform: rotate(45deg
 .set-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .set-status { min-height: 1.45em; }
 
+/* 10b. Updates card (in Settings; hidden in demo mode) ----------------------------------- */
+.upd-card .conn-mail { white-space: normal; }
+.upd-avatar { background: var(--accent-soft); color: var(--accent); }
+.upd-note { margin: 0; color: var(--fg-2); font-size: var(--fs-xs); line-height: var(--lh); }
+.upd-note.is-error { color: var(--bad-ink); }
+
 /* 11. Small windows (420 px and narrower) ------------------------------------------------ */
 @media (max-width: 420px) {
 	.panel { padding-left: var(--s3); padding-right: var(--s3); }
