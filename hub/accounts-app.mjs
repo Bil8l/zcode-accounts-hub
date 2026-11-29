@@ -66,6 +66,9 @@ const MAC = process.platform === "darwin";
 // icon on Windows, a windowless background server on macOS.
 const TRAY_START = process.argv.includes("--tray");
 const NO_OPEN = process.argv.includes("--no-open") || TRAY_START;
+// ZCA_NO_BROWSER=1 (tests): the sign-in flow runs as usual, but no browser is
+// actually launched.
+const NO_BROWSER = process.env.ZCA_NO_BROWSER === "1";
 let settings = DEMO ? { ...DEFAULTS } : readSettings();
 const TOKEN = randomBytes(18).toString("hex");
 
@@ -169,6 +172,10 @@ let login = null; // { proc, folder, url, state, message, cli }
 // WARM_MAX_MS is stopped and its empty folder removed.
 let standby = null;
 const WARM_MAX_MS = 5 * 60_000;
+// A sign-in that nobody finishes (the page closed, the wrong page used, the
+// user walked away) holds its CLI and folder forever; the wait now ends by
+// itself. ZCA_LOGIN_WAIT_MS overrides the wait, for the tests.
+const LOGIN_WAIT_MS = Number(process.env.ZCA_LOGIN_WAIT_MS) || 15 * 60_000;
 
 /** Start `zcode login zai` in a fresh acct-* folder; cli.url fills in once the CLI prints it. */
 function spawnLoginCli() {
@@ -234,15 +241,30 @@ function warmLogin() {
 function startLogin() {
 	if (login?.state === "waiting") return login;
 	let cli = standby && Date.now() - standby.startedAt < WARM_MAX_MS && standby.proc.exitCode === null ? standby : null;
+	const warmed = !!cli;
 	if (!cli) dropStandby();
 	standby = null;
 	cli ??= spawnLoginCli();
 	cli.adopted = true;
 	const { proc, folder } = cli;
-	const session = { proc, folder, cli, url: null, state: "waiting", message: "Starting sign-in…" };
+	const session = { proc, folder, cli, url: null, state: "waiting", message: "Starting sign-in…", timer: null };
 	login = session;
+	logAction(`sign-in     start (${warmed ? "warmed" : "fresh"})`);
+	// A sign-in nobody finishes holds its CLI and folder forever; end the wait
+	// on its own and say so in the window and the action log.
+	session.timer = setTimeout(() => {
+		if (session.state !== "waiting") return;
+		session.state = "failed";
+		session.message = `The sign-in didn't finish within ${Math.max(1, Math.round(LOGIN_WAIT_MS / 60_000))} min, so it was stopped. Start again and finish it in the page that opens.`;
+		logAction(`sign-in     timeout (${path.basename(folder)} removed)`);
+		try {
+			proc.kill();
+		} catch {}
+		cleanupFolder(folder);
+	}, LOGIN_WAIT_MS);
 	const onUrl = () => {
 		session.url = cli.url;
+		logAction("sign-in     link");
 		// Open it once; the buttons and Copy link stay as the fallback.
 		try {
 			openInBrowser("default");
@@ -253,44 +275,63 @@ function startLogin() {
 	if (cli.url) onUrl();
 	else cli.onUrl = onUrl;
 	proc.on("exit", async (code) => {
+		clearTimeout(session.timer);
 		if (session.state !== "waiting") return;
 		if (code !== 0) {
 			session.state = "failed";
 			session.message = (cli.output.match(/Error:.*$/m)?.[0] ?? "Sign-in did not complete.").slice(0, 300);
+			logAction(`sign-in     failed (exit ${code}) ${session.message.slice(0, 150)}`);
 			cleanupFolder(folder);
 			return;
 		}
 		session.message = "Signed in. Setting up the account…";
+		logAction("sign-in     exit (code 0)");
 		execFile(process.execPath, [SETUP, folder], { windowsHide: true }, async () => {
-			const tree = path.join(folder, ".zcode");
-			const res = await probe({ isMain: false, tree });
-			const others = (await readAccounts(true)).filter((a) => a.tree !== tree);
-			const dup = others.find((a) => a.user?.id && a.user.id === res.user?.id);
-			if (dup) {
-				cleanupFolder(folder);
-				session.state = "duplicate";
-				session.message = `That was ${res.user.name || res.user.email}, which is already listed. Nothing was added. Use a private window signed in to a different account.`;
-			} else {
-				session.state = "done";
-				const who = `${res.user?.name || "account"}${res.user?.email ? ` (${res.user.email})` : ""}`;
-				logAction(`sign-in     ${path.basename(folder)} (${who})`);
-				cache = null;
-				// Automatic connect (a setting, on by default): an account with a plan goes straight into T3 Code.
-				if (res.ok && res.balances?.length && !settings.autoConnect) {
-					session.message = `Added ${who}. Press Connect to T3 Code to add it there.`;
-				} else if (res.ok && res.balances?.length) {
-					try {
-						const added = { key: path.basename(folder), user: res.user };
-						await connect(added.key);
-						session.message = `Added ${who} and connected it to T3 Code as "${providerName(added)}".`;
-					} catch (e) {
-						session.message = `Added ${who}, but it couldn't be connected to T3 Code (${String(e.message).replace(/\s*Try again\.?$/, "").replace(/\.$/, "")}). Press Connect to T3 Code to try again.`;
-					}
-				} else {
-					session.message = `Added ${who}. It has no ZCode plan yet, so it wasn't connected to T3 Code.`;
+			try {
+				const tree = path.join(folder, ".zcode");
+				// A CLI that exits 0 without writing its login would have been
+				// reported as "Added" with nothing to show for it.
+				if (!existsSync(path.join(tree, "v2", "credentials.json"))) {
+					session.state = "failed";
+					session.message = "The sign-in ended without a login. Nothing was added. Start again and complete the page that opens.";
+					logAction(`sign-in     failed (no credentials after exit 0)`);
+					cleanupFolder(folder);
+					return;
 				}
+				const res = await probe({ isMain: false, tree });
+				const others = (await readAccounts(true)).filter((a) => a.tree !== tree);
+				const dup = others.find((a) => a.user?.id && a.user.id === res.user?.id);
+				if (dup) {
+					cleanupFolder(folder);
+					session.state = "duplicate";
+					session.message = `That was ${res.user.name || res.user.email}, which is already listed. Nothing was added. Use a private window signed in to a different account.`;
+				} else {
+					session.state = "done";
+					const who = `${res.user?.name || "account"}${res.user?.email ? ` (${res.user.email})` : ""}`;
+					logAction(`sign-in     ${path.basename(folder)} (${who})`);
+					cache = null;
+					// Automatic connect (a setting, on by default): an account with a plan goes straight into T3 Code.
+					if (res.ok && res.balances?.length && !settings.autoConnect) {
+						session.message = `Added ${who}. Press Connect to T3 Code to add it there.`;
+					} else if (res.ok && res.balances?.length) {
+						try {
+							const added = { key: path.basename(folder), user: res.user };
+							await connect(added.key);
+							session.message = `Added ${who} and connected it to T3 Code as "${providerName(added)}".`;
+						} catch (e) {
+							session.message = `Added ${who}, but it couldn't be connected to T3 Code (${String(e.message).replace(/\s*Try again\.?$/, "").replace(/\.$/, "")}). Press Connect to T3 Code to try again.`;
+						}
+					} else {
+						session.message = `Added ${who}. It has no ZCode plan yet, so it wasn't connected to T3 Code.`;
+					}
+				}
+				cache = null;
+			} catch (e) {
+				// Nothing past here may hang the panel on "Setting up the account…".
+				session.state = "failed";
+				session.message = `Signed in, but setting the account up failed: ${String(e?.message ?? e).slice(0, 200)}`;
+				logAction(`sign-in     failed (setup) ${String(e?.message ?? e).slice(0, 150)}`);
 			}
-			cache = null;
 		});
 	});
 	return session;
@@ -487,13 +528,20 @@ function openInBrowser(mode) {
 	const b = browserInfo ?? { name: "your browser" };
 	const session = login;
 	const launch = (exe, args) => {
+		if (NO_BROWSER) return; // tests: the flow runs, no real browser
 		const child = spawn(exe, args, { detached: true, stdio: "ignore" });
 		// A browser that fails to start must not take the server down; the link stays there to copy.
-		child.on("error", () => (session.message = "Couldn't open the browser. Copy the link and sign in with the account you want to add."));
+		child.on("error", (e) => {
+			session.message = "Couldn't open the browser. Copy the link and sign in with the account you want to add.";
+			logAction(`sign-in     open failed (${String(e.message).slice(0, 120)})`);
+		});
 		child.unref();
 	};
 	if (mode === "private") {
-		if (!b.exe || !b.privateName) throw new Error("No private window available. Copy the link instead.");
+		if (!b.exe || !b.privateName) {
+			logAction(`sign-in     open refused (${b.name} has no private window)`);
+			throw new Error("No private window available. Copy the link instead.");
+		}
 		if (MAC) launch("open", ["-n", "-a", b.exe, "--args", b.flag, login.url]);
 		else launch(b.exe, [b.flag, login.url]);
 		login.message = `Opened in ${b.privateName}. Sign in there with the account you want to add.`;
@@ -504,6 +552,7 @@ function openInBrowser(mode) {
 		else launch("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url]);
 		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use ${b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "a private window"} instead.`;
 	}
+	logAction(`sign-in     open (${b.name}${mode === "private" ? " private" : ""})`);
 	return mode;
 }
 
@@ -511,6 +560,8 @@ function cancelLogin() {
 	if (login?.state === "waiting") {
 		login.state = "cancelled";
 		login.message = "Sign-in cancelled.";
+		clearTimeout(login.timer);
+		logAction(`sign-in     cancel (${path.basename(login.folder)})`);
 		try {
 			login.proc.kill();
 		} catch {}
