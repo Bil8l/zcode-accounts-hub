@@ -174,5 +174,16 @@ export function demoState(now = Date.now()) {
 		"acct-demo-low": { at: now - 25 * 60_000, approx: false, inUse: false },
 	};
 	for (const a of accounts) a.lastUsed = used[a.key] ?? null;
-	return { accounts, history };
+	// ZCode · Auto, connected, with a short switch log (newest first, as the server sends it):
+	// Mira ran out, so the next chats went to Stock (the "Next up" account).
+	const auto = {
+		connected: true,
+		enabled: true,
+		log: [
+			{ t: now - 2 * 60_000, event: "pick", acct: "acct-demo-stock" },
+			{ t: now - 25 * 60_000, event: "used-up", acct: "acct-demo-low", next: "acct-demo-stock" },
+			{ t: now - 70 * 60_000, event: "pick", acct: "acct-demo-low" },
+		],
+	};
+	return { accounts, history, auto };
 }

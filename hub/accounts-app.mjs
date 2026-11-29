@@ -32,14 +32,13 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoState } from "./demo-data.mjs";
 import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
-import { connectAccount, disconnectAccount, t3Status } from "./t3-connect.mjs";
-import { lastUsed } from "./usage.mjs";
+import { autoStatus, connectAccount, connectAuto, disconnectAccount, disconnectAuto, t3Status } from "./t3-connect.mjs";
+import { ACCOUNTS_ROOT, BRIDGE, HISTORY_DAYS, HISTORY_FILE, MAIN_TREE, probe, probeAccounts, readHistory, ZCODE_BIN } from "./accounts.mjs";
 import { clean as cleanSettings, DEFAULTS, readSettings, writeSettings } from "./settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -47,10 +46,6 @@ const PORT = Number(process.env.ZCA_PORT) || 47321;
 const DEMO = process.env.ZCA_DEMO === "1";
 const STATIC_DIR = path.join(HERE, "static");
 const STATIC_TYPES = { ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json; charset=utf-8" };
-const HOME = os.homedir();
-const MAIN_TREE = path.join(HOME, ".zcode");
-const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
-const HISTORY_FILE = path.join(ACCOUNTS_ROOT, "usage-history.ndjson");
 const ACTIONS_LOG = path.join(ACCOUNTS_ROOT, "actions.log");
 /** Audit trail of every change this app makes (who/what/when), one line each. */
 function logAction(text) {
@@ -58,17 +53,13 @@ function logAction(text) {
 		appendFileSync(ACTIONS_LOG, `${new Date().toISOString()}  ${text}\n`);
 	} catch {}
 }
-const BRIDGE = path.join(HOME, "AppData", "Roaming", "npm", "node_modules", "zcode-acp-server", "dist", "index.js");
-const ZCODE_BIN = "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
 const KEYRING_HOOK = path.join(HERE, "..", "keyring-resolve.mjs");
-const PROBE = path.join(HERE, "balance-probe.mjs");
 const SETUP = path.join(HERE, "setup-account.mjs");
 const IDLE_EXIT_MS = 90_000;
 // --tray: started by Windows at sign-in (Start with Windows): tray icon, no window.
 const TRAY_START = process.argv.includes("--tray");
 const NO_OPEN = process.argv.includes("--no-open") || TRAY_START;
 let settings = DEMO ? { ...DEFAULTS } : readSettings();
-const HISTORY_DAYS = 8;
 const TOKEN = randomBytes(18).toString("hex");
 
 mkdirSync(ACCOUNTS_ROOT, { recursive: true });
@@ -96,36 +87,6 @@ function builtinTable() {
 		}
 	} catch {}
 	return best;
-}
-
-function discoverAccounts() {
-	// The ~/.zcode tree is just another account, listed only while signed in.
-	const list = [];
-	if (existsSync(path.join(MAIN_TREE, "v2", "credentials.json"))) list.push({ key: "main", folder: null, tree: MAIN_TREE, isMain: true });
-	let names = [];
-	try {
-		names = readdirSync(ACCOUNTS_ROOT, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-	} catch {}
-	for (const name of names.sort()) {
-		const tree = path.join(ACCOUNTS_ROOT, name, ".zcode");
-		if (existsSync(path.join(tree, "v2", "credentials.json"))) list.push({ key: name, folder: path.join(ACCOUNTS_ROOT, name), tree, isMain: false });
-	}
-	return list;
-}
-
-function probe(account) {
-	return new Promise((resolve) => {
-		const env = { ...process.env };
-		if (account.isMain) delete env.ZCODE_HOME;
-		else env.ZCODE_HOME = account.tree;
-		execFile(process.execPath, [PROBE], { env, timeout: 20_000, windowsHide: true }, (err, stdout) => {
-			try {
-				resolve(JSON.parse(stdout.trim().split("\n").pop()));
-			} catch {
-				resolve({ ok: false, user: null, error: err?.killed ? "timeout" : "probe_failed" });
-			}
-		});
-	});
 }
 
 /*
@@ -161,18 +122,8 @@ function readAccounts(force) {
 	return inflight;
 }
 async function probeAll() {
-	const accounts = discoverAccounts();
-	const results = await Promise.all(accounts.map(probe));
+	const data = await probeAccounts();
 	const now = Date.now();
-	const data = accounts.map((a, i) => ({ key: a.key, isMain: a.isMain, tree: a.tree, ...results[i] }));
-	// Flag the same Z.AI user signed into more than one folder.
-	const seen = new Map();
-	for (const a of data) {
-		const id = a.user?.id;
-		if (!id) continue;
-		if (seen.has(id)) a.duplicateOf = seen.get(id);
-		else seen.set(id, a.key);
-	}
 	try {
 		const lines = data
 			.filter((a) => a.ok)
@@ -201,30 +152,6 @@ function trimHistory() {
 		writeFileSync(tmp, kept.join("\n") + (kept.length ? "\n" : ""));
 		renameSync(tmp, HISTORY_FILE);
 	} catch {}
-}
-
-/** { history: fraction left per balance for the charts, used: last use per account (usage.mjs) }. */
-function readHistory() {
-	const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
-	const history = {};
-	const raw = {};
-	let text = "";
-	try {
-		text = readFileSync(HISTORY_FILE, "utf8");
-	} catch {
-		return { history, used: {} };
-	}
-	for (const line of text.split("\n")) {
-		if (!line) continue;
-		try {
-			const s = JSON.parse(line);
-			if (s.t < cutoff) continue;
-			const k = `${s.acct}|${s.id}`;
-			(history[k] ??= []).push([s.t, s.tot > 0 ? s.rem / s.tot : 0]);
-			(raw[k] ??= []).push([s.t, s.rem, s.tot]);
-		} catch {}
-	}
-	return { history, used: lastUsed(raw) };
 }
 
 /* ---------------- sign-in of a new account ---------------- */
@@ -395,6 +322,28 @@ function connectInfo() {
 	return { executable: "node", bridge: BRIDGE, zcodeBin: ZCODE_BIN };
 }
 
+/* ---------- ZCode · Auto (auto-bridge.mjs picks the account per chat) ---------- */
+const AUTO_SCRIPT = path.join(HERE, "auto-bridge.mjs");
+const AUTO_LOG = path.join(ACCOUNTS_ROOT, "auto-switch.log");
+const AUTO_LOG_SHOWN = 8;
+/** The last few picks and switches, newest first (the log only grows by a line per chat). */
+function recentAutoLog() {
+	try {
+		const lines = readFileSync(AUTO_LOG, "utf8").trim().split("\n").slice(-AUTO_LOG_SHOWN);
+		return lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).reverse();
+	} catch {
+		return [];
+	}
+}
+function connectAutoProvider() {
+	connectAuto({ script: AUTO_SCRIPT, zcodeBin: ZCODE_BIN });
+	logAction("connect     ZCode · Auto");
+}
+function disconnectAutoProvider() {
+	disconnectAuto();
+	logAction("disconnect  ZCode · Auto");
+}
+
 async function findAccount(key) {
 	const a = (await readAccounts(false)).find((x) => x.key === key);
 	if (!a) throw new Error("unknown account");
@@ -544,14 +493,18 @@ function demoBurn() {
 const DEMO_LOGIN_URL = "https://chat.z.ai/api/oauth/authorize?client_id=demo&redirect_uri=https://zcode.z.ai/api/v1/oauth/cli/callback/zai&state=demo&response_type=code";
 const DEMO_BROWSER = { name: "Chrome", privateName: "Chrome incognito" };
 function demoApi(req, res, url) {
-	demo ??= { ...demoState(), login: { state: "idle" }, labels: {} }; // nicknames stay in memory here
+	demo ??= { ...demoState(), login: { state: "idle" }, labels: {} }; // nicknames and the Auto provider stay in memory here
 	const key = url.searchParams.get("key") ?? "";
 	const acct = demo.accounts.find((a) => a.key === key);
 	const p = url.pathname;
 	const post = req.method === "POST";
 	if (p === "/api/accounts") {
 		if (url.searchParams.get("refresh") === "1") demoBurn(); // a manual refresh uses some quota, so figures change
-		return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), at: Date.now(), nextAt: Date.now() + settings.refreshSec * 1000, demo: true });
+		return json(res, 200, { accounts: demo.accounts.map((a) => ({ ...a, label: demo.labels[a.key] ?? null })), history: demo.history, connect: connectInfo(), auto: demo.auto, at: Date.now(), nextAt: Date.now() + settings.refreshSec * 1000, demo: true });
+	}
+	if ((p === "/api/auto/connect" || p === "/api/auto/disconnect") && post) {
+		demo.auto = { ...demo.auto, connected: p.endsWith("/connect"), enabled: true };
+		return json(res, 200, { ok: true });
 	}
 	if (p === "/api/connect" && post && acct) {
 		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: providerName(acct), enabled: true, ours: true };
@@ -662,6 +615,7 @@ const server = http.createServer(async (req, res) => {
 				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: a.duplicateOf ? null : (used[a.key] ?? null) })),
 				history,
 				connect: connectInfo(),
+				auto: { ...autoStatus(), log: recentAutoLog() },
 				at: cache?.at ?? Date.now(),
 				nextAt: nextAt(), // the page asks again just after this
 			});
@@ -680,6 +634,14 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (url.pathname === "/api/disconnect" && req.method === "POST") {
 			await disconnect(key);
+			return json(res, 200, { ok: true });
+		}
+		if (url.pathname === "/api/auto/connect" && req.method === "POST") {
+			connectAutoProvider();
+			return json(res, 200, { ok: true });
+		}
+		if (url.pathname === "/api/auto/disconnect" && req.method === "POST") {
+			disconnectAutoProvider();
 			return json(res, 200, { ok: true });
 		}
 		if (url.pathname === "/api/remove" && req.method === "POST") {

@@ -15,7 +15,7 @@ A small window opens with three tabs:
 |---|---|
 | Accounts | A summary of the quota left per model across every account, then one compact row per account. Expand a row (click it) for the balances with refill/expiry, a usage chart, plan end dates, the T3 Code status and the Connect / Disconnect / Remove buttons. |
 | Add account | Start a sign-in. The page opens in your browser by itself. If that browser is signed in to a different Z.AI account, use the incognito button next to it. Accounts with a plan connect to T3 Code on their own (a setting). |
-| Connect to T3 Code | One card per account; manual setup values are collapsed under "Manual setup values". |
+| Connect to T3 Code | The "ZCode · Auto" card (Connect / Disconnect, recent switches), then one card per account; manual setup values are collapsed under "Setup values". |
 
 The window closes its background server about a minute after you close it.
 
@@ -31,6 +31,15 @@ The window closes its background server about a minute after you close it.
 - T3 Code runs one ZCode provider per account, pointed at it with
   `ZCODE_HOME=<that folder>`. Switching provider in a chat moves the chat to
   that account (T3 Code hands the conversation over).
+- "ZCode · Auto" is one more T3 provider that picks the account per chat.
+  T3 Code starts `hub/auto-bridge.mjs` for each chat. It picks the account
+  the window marks "Next up" (skipping any marked used up), starts the real
+  bridge on it, and passes everything through. When the gateway says the
+  account's quota is used up, it marks it in
+  `~/.zcode-accounts/used-up.json` until the reset, replaces the error with
+  "<name>'s quota is used up. Send your message again to continue on
+  <next>", and stops; T3 Code restarts the connection on the next message.
+  Picks and switches are logged in `~/.zcode-accounts/auto-switch.log`.
 - Subagents, skills, MCP servers and plugins are shared across accounts
   through folder links into `~/.zcode`. Removing an account never touches the
   originals.
@@ -46,6 +55,10 @@ The window closes its background server about a minute after you close it.
 | `hub/accounts-app.mjs` + `.html` | The app (local server on 127.0.0.1:47321 + window) |
 | `hub/static/app.css`, `hub/static/app.js` | The window's styles and UI logic, served at `/static/...` (the server injects the API token into the HTML) |
 | `hub/balance-probe.mjs` | Reads one account's identity and plan balances |
+| `hub/accounts.mjs` | Finds the signed-in accounts and probes their balances (shared by the app and the switcher) |
+| `hub/auto-bridge.mjs` | The "ZCode · Auto" switcher T3 Code runs per chat |
+| `hub/auto-pick.mjs`, `hub/used-up.mjs`, `hub/quota-error.mjs` | Its parts: which account, which are used up and until when, whether an error is a quota stop (the bridge's own classifier) |
+| `hub/tools/test-auto-pick.mjs`, `hub/tools/test-auto-bridge.mjs` | Their tests (the second runs the switcher end to end with a stand-in bridge) |
 | `hub/setup-account.mjs` | Prepares a new account folder (shared links, 1M context rules) |
 | `hub/t3-connect.mjs` | Adds/removes a provider in T3 Code's `settings.json` |
 | `hub/labels.mjs` | Account nicknames in `~/.zcode-accounts/labels.json` (atomic temp-file + rename writes) |
