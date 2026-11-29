@@ -5,6 +5,7 @@
 // zcode.cjs holds it, so `zcode login` fails with "System credential storage
 // is unavailable". Fix: resolve that one specifier to the copy
 // zcode-acp-server already ships.
+import { register } from "node:module";
 import { KEYRING_INDEX_URL } from "./hub/paths.mjs";
 
 const KEYRING_DIR = KEYRING_INDEX_URL.replace(/index\.js$/, "");
