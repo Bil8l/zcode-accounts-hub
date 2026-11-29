@@ -42,7 +42,7 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
-	sort: "use", // a key of SORTS: "use" use first (rank.js) · "quota" most % left · "recent" recently used · "name"
+	sort: "use", // a key of SORTS: "use" use first (rank.js) · "quota" most % left · "recent" recently used
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
@@ -203,8 +203,9 @@ const SORTS = {
 	use: (x, y) => window.zcaRank.compareUse(x.use, y.use),
 	// In use first, then most recently used, then never used.
 	recent: (x, y) => y.useRank - x.useRank || y.usedAt - x.usedAt,
-	name: (x, y) => x.name.localeCompare(y.name),
 };
+/** Saved sorts that no longer have a button, and what they open as. */
+const OLD_SORTS = { runout: "use", least: "use", name: "use" };
 /** Sort keys for every account, computed once per render: the forecast re-reads the whole history on every call. */
 function sortKeys(accounts) {
 	const now = Date.now();
@@ -223,7 +224,7 @@ let nextUpKey = null;
 function sortedAccounts() {
 	const keys = sortKeys(state.data.accounts);
 	// By name first, so a tie goes to the same account the "Use first" list puts on top.
-	const byName = state.data.accounts.slice().sort(byThenName(SORTS.name, keys));
+	const byName = state.data.accounts.slice().sort(byThenName(() => 0, keys));
 	nextUpKey = window.zcaRank.nextUp(byName.map((a) => [a, keys.get(a).use]))?.key ?? null;
 	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
 	return list.sort(byThenName(SORTS[state.sort] ?? SORTS.use, keys));
@@ -1125,7 +1126,7 @@ function applyHook(hook) {
 const boot = readHash();
 let stored = "accounts";
 try { stored = localStorage.getItem("tab") || "accounts"; } catch {}
-try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; else if (s === "runout") state.sort = "use"; } catch {} // "runout" was the old name of "use"
+try { const s = localStorage.getItem("sort"); if (Object.hasOwn(SORTS, s)) state.sort = s; else if (Object.hasOwn(OLD_SORTS, s)) state.sort = OLD_SORTS[s]; } catch {}
 try { state.hideNoPlan = localStorage.getItem("hideNoPlan") === "1"; } catch {}
 try { state.range = localStorage.getItem("chartRange") === "week" ? "week" : "day"; } catch {}
 const showSort = () => document.querySelectorAll("#sort-seg [data-sort]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sort === state.sort)));
