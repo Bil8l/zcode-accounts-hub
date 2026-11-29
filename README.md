@@ -51,6 +51,8 @@ The window closes its background server about a minute after you close it.
 | `hub/labels.mjs` | Account nicknames in `~/.zcode-accounts/labels.json` (atomic temp-file + rename writes) |
 | `hub/static/forecast.js` | Burn-rate forecast math for one balance (shared by the app's front end and the tests) |
 | `hub/tools/test-forecast.mjs` | Quick assertions for the forecast math (`node hub/tools/test-forecast.mjs`) |
+| `hub/static/rank.js` | Which account to use next: the one-time grant that ends soonest first, then most tokens at risk, then most % left. Drives the "Use first" sort (the default) and the "Next up" tag; plain data in, so automatic account switching can reuse it |
+| `hub/tools/test-rank.mjs` | Quick assertions for that order (`node hub/tools/test-rank.mjs`) |
 | `hub/safe-remove.mjs` | Deletes an account folder without following links |
 | `hub/screenshot.mjs` | Renders the app in demo mode and saves a PNG of every tab in dark and light (`node hub/screenshot.mjs <outDir> [--expand] [--login]`) |
 | `hub/acp-smoke.mjs`, `hub/trace-proxy.mjs` | Test tools (one-prompt client, message recorder) |
