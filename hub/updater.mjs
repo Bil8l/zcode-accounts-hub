@@ -5,7 +5,8 @@
  * Flow: checkUpdate() asks the GitHub API for the latest release and compares
  * it with the repo-root VERSION file; downloadAndPrepare() streams the release
  * zip into ~/.zcode-accounts/updates/staging-<ver>/, verifies it against
- * SHA256SUMS.txt (zip hash before extraction, per-file hashes after), and
+ * SHA256SUMS.txt (zip hash before extraction, per-file hashes after, release
+ * artifacts in the sums skipped), and
  * unpacks it with the system tar; applyUpdate() swaps the staged tree for the
  * running app directory (backup at updates/backup-<oldver>, restored on any
  * failure); restartApp() relaunches node hub/accounts-app.mjs detached and
@@ -15,6 +16,10 @@
  * Release contract (must match the release CI exactly): releases are tagged
  * v<semver> and carry an asset named zcode-accounts-<semver>.zip (no leading
  * "v"), plus an optional SHA256SUMS.txt in sha256sum format ("<hash>  <name>").
+ * The sums file covers the release artifacts (the zip and the platform
+ * installers beside it), so the per-file pass inside the extracted zip skips
+ * entries that name other release assets: the zip's own hash already
+ * guarantees everything inside it.
  *
  * Windows note: a live swap can fail while another program holds the app
  * directory open (a terminal cd'd into it, a running sign-in child). In that
@@ -93,8 +98,10 @@ export function compareVersions(a, b) {
 /**
  * The update payload of a /releases/latest answer: the asset named
  * zcode-accounts-<version>.zip (release contract), plus SHA256SUMS.txt when
- * the release carries one. Null for drafts, prereleases or a missing asset:
- * the app must never install something it can't verify.
+ * the release carries one, plus every asset name (the sums file covers the
+ * release's other artifacts, which the package check must skip). Null for
+ * drafts, prereleases or a missing asset: the app must never install
+ * something it can't verify.
  */
 export function findRelease(release) {
 	if (!release || release.draft || release.prerelease) return null;
@@ -104,7 +111,8 @@ export function findRelease(release) {
 	const asset = assets.find((a) => a?.name === `zcode-accounts-${version}.zip`);
 	if (!asset?.browser_download_url) return null;
 	const sums = assets.find((a) => a?.name === "SHA256SUMS.txt") ?? null;
-	return { version, tagName: String(release.tag_name), asset, sums, notes: String(release.body ?? "").trim() };
+	const assetNames = assets.map((a) => String(a?.name ?? "")).filter(Boolean);
+	return { version, tagName: String(release.tag_name), asset, sums, assetNames, notes: String(release.body ?? "").trim() };
 }
 
 /* ---------- http (stdlib only, redirects followed, no deps) ---------- */
@@ -193,8 +201,12 @@ export function parseSums(text) {
  * (the "before extraction" check). With `dir`: every checksummed file inside
  * the extracted tree (the "after extraction" check); a listed file that is
  * missing is a mismatch, and an entry pointing outside the package is refused.
+ * Entries naming other release artifacts (`skipNames`, e.g. the platform
+ * installers the sums covers alongside the zip) are skipped: they live beside
+ * the zip, never inside it, and the zip's own hash already guarantees the
+ * whole package.
  */
-export function verifySums({ sumsText, zipName, zipPath, dir } = {}) {
+export function verifySums({ sumsText, zipName, zipPath, dir, skipNames = [] } = {}) {
 	const sums = parseSums(sumsText);
 	if (zipPath) {
 		const expected = sums.get(zipName);
@@ -203,7 +215,7 @@ export function verifySums({ sumsText, zipName, zipPath, dir } = {}) {
 	if (dir) {
 		const root = path.resolve(dir);
 		for (const [name, hash] of sums) {
-			if (name === zipName || name === "SHA256SUMS.txt") continue;
+			if (name === zipName || name === "SHA256SUMS.txt" || skipNames.includes(name)) continue;
 			const file = path.resolve(root, ...name.split("/"));
 			if (file !== root && !file.startsWith(root + path.sep)) throw new Error("A checksum entry points outside the package, update refused");
 			if (!existsSync(file) || statSync(file).isDirectory()) throw new Error(`A checksummed file is missing from the package: ${name}`);
@@ -361,10 +373,12 @@ export function consumePendingUpdate({ appRoot = APP_ROOT, updatesDir = UPDATES_
 /**
  * Download the release zip (and SHA256SUMS.txt when the release carries one)
  * into updates/staging-<ver>/, verify the zip's hash, unpack it and verify
- * every checksummed file inside. Returns { stagingRoot, appDir, version };
- * anything that fails removes the staging directory on its way out.
+ * every checksummed file inside (entries naming other release artifacts are
+ * skipped: they live beside the zip, see verifySums). Returns
+ * { stagingRoot, appDir, version }; anything that fails removes the staging
+ * directory on its way out.
  */
-export async function downloadAndPrepare({ downloadUrl, sumsUrl = null, version, zipName, updatesDir = UPDATES_DIR, timeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
+export async function downloadAndPrepare({ downloadUrl, sumsUrl = null, version, zipName, skipNames = [], updatesDir = UPDATES_DIR, timeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
 	if (!downloadUrl || !version) throw new Error("Nothing to download. Check for updates first");
 	const stagingRoot = path.join(updatesDir, `staging-${version}`);
 	try {
@@ -381,7 +395,7 @@ export async function downloadAndPrepare({ downloadUrl, sumsUrl = null, version,
 		}
 		const extractDir = path.join(stagingRoot, "app");
 		extractZip(zipPath, extractDir);
-		if (sumsText) verifySums({ sumsText, zipName: name, dir: extractDir }); // after extraction: the files inside
+		if (sumsText) verifySums({ sumsText, zipName: name, dir: extractDir, skipNames }); // after extraction: the files inside
 		// A zip that wraps everything in one folder is common; unwrap it so the
 		// staged tree is the app tree itself.
 		const entries = readdirSync(extractDir, { withFileTypes: true });
@@ -408,6 +422,7 @@ const status = {
 	notes: null,
 	downloadUrl: null,
 	sumsUrl: null,
+	assetNames: null,
 	checkedAt: null,
 	error: null,
 	busy: false, // a check or an install is running right now
@@ -444,6 +459,7 @@ export async function checkUpdate(opts = {}) {
 		status.assetName = found.asset.name;
 		status.downloadUrl = found.asset.browser_download_url;
 		status.sumsUrl = found.sums?.browser_download_url ?? null;
+		status.assetNames = found.assetNames;
 		status.notes = found.notes;
 		status.checkedAt = Date.now();
 		status.state = compareVersions(found.version, current) > 0 ? "available" : "up-to-date";
@@ -466,7 +482,7 @@ export function installUpdate(opts = {}) {
 	status.busy = true;
 	status.state = "downloading";
 	status.error = null;
-	runInstall({ downloadUrl: status.downloadUrl, sumsUrl: status.sumsUrl, version: status.latestVersion, ...opts }).catch(() => {});
+	runInstall({ downloadUrl: status.downloadUrl, sumsUrl: status.sumsUrl, version: status.latestVersion, skipNames: status.assetNames ?? [], ...opts }).catch(() => {});
 	return updateStatus();
 }
 
