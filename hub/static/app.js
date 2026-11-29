@@ -160,8 +160,9 @@ function accountProblem(a) {
 
 /** One line for the card's T3 status. The provider is "ZCode · <name>". The card header already shows that name, so it isn't repeated here. */
 function t3Text(a) {
-	if (!a.t3?.connected) return "Not in T3 Code";
-	return `Connected${a.t3.enabled === false ? " (off in T3 Code)" : ""}`;
+	if (a.t3?.connected) return `Connected${a.t3.enabled === false ? " (off in T3 Code)" : ""}`;
+	if (a.autoOff) return `Disconnected until ${fmtWhen(a.autoOff)}. It reconnects on its own when the quota returns.`;
+	return "Not in T3 Code";
 }
 /** Whether this account can be its own T3 Code provider (not a duplicate or one without a sign-in). */
 const canConnect = (a) => !!a.user?.id && !a.duplicateOf && a.error !== "signed_out" && a.error !== "not_signed_in";
@@ -516,6 +517,13 @@ function barsHtml(a) {
 const NEXT_UP_REASON = "use this account next, it heads the Use first order";
 const NEXT_UP_TAG = `<span class="tag tag-next" title="${NEXT_UP_REASON}">Next up<span class="sr-only">: ${NEXT_UP_REASON}</span></span>`;
 
+/** "T3 off · back 3:05 PM" while an account sits out its used-up wait: it was
+ * disconnected from T3 Code on its own and reconnects when the wait ends. */
+function t3OffTag(a) {
+	if (a.t3?.connected || !a.autoOff) return "";
+	return `<span class="tag tag-off" title="Its quota is used up, so it was disconnected from T3 Code. It reconnects on its own when the quota returns.">T3 off · back ${fmtWhen(a.autoOff)}</span>`;
+}
+
 /** A collapsed row is one real <button>; the details below it only exist while it is open. */
 function rowHtml(a) {
 	const open = state.expanded.has(a.key);
@@ -527,7 +535,7 @@ function rowHtml(a) {
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
 <span class="avatar${a.user?.id ? "" : " is-off"}" data-c="${avatarColor(a)}" aria-hidden="true">${initial(name)}</span>
 <span class="row-main">
-<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${a.key === nextUpKey ? NEXT_UP_TAG : ""}${usedHtml(a)}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
+<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${a.key === nextUpKey ? NEXT_UP_TAG : ""}${usedHtml(a)}</span>${statusHtml(accountStatus(a))}${t3OffTag(a)}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
 ${barsHtml(a)}
 </span>
 <span class="chev" aria-hidden="true">${ICON_CHEV}</span>
@@ -669,6 +677,8 @@ function autoLogText(e) {
 	const when = fmtWhen(e.t);
 	if (e.event === "pick") return [when, `New chat on ${e.acct ? nameOf(e.acct) : e.name}`];
 	if (e.event === "used-up") return [when, `${e.acct ? nameOf(e.acct) : e.name} used up. ${e.next ? `Next chats go to ${nameOf(e.next)}` : "No other account left"}`];
+	if (e.event === "t3-out") return [when, `${e.acct ? nameOf(e.acct) : e.name ?? "?"} used up: disconnected from T3 Code`];
+	if (e.event === "t3-in") return [when, `${e.acct ? nameOf(e.acct) : e.name ?? "?"} is back: connected to T3 Code again`];
 	if (e.event === "none") return [when, "No account could take a new chat"];
 	return [when, "Couldn't start"];
 }
@@ -683,7 +693,7 @@ function autoCardHtml() {
 		? `<details data-auto-log${state.autoLogOpen ? " open" : ""}><summary>Recent switches</summary><ul class="auto-log">${log.map(([t, text]) => `<li><span class="auto-log-t">${esc(t)}</span>${esc(text)}</li>`).join("")}</ul></details>`
 		: "";
 	return `<section class="card auto-card">
-<div class="conn-head"><span class="avatar avatar-lg auto-avatar" aria-hidden="true">A</span><div class="conn-who"><div class="conn-name"><span>ZCode · Auto</span></div><div class="conn-mail">Each new chat runs on the "Next up" account. When one runs out, the next message moves on.</div></div></div>
+<div class="conn-head"><span class="avatar avatar-lg auto-avatar" aria-hidden="true">A</span><div class="conn-who"><div class="conn-name"><span>ZCode · Auto</span></div><div class="conn-mail">Each new chat runs on the "Next up" account. When one runs out, the next message moves on. A used-up account also leaves T3 Code until it refills, and comes back on its own.</div></div></div>
 <div class="conn-t3"><span class="conn-t3-text">${esc(status)}</span>${btn}</div>
 ${logHtml}
 </section>`;

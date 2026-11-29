@@ -27,6 +27,11 @@
  * call. With "keep running in the tray" (settings.mjs) it stays up after the
  * window closes (tray icon on Windows, background process on macOS); otherwise
  * it exits ~1 min after.
+ *
+ * The refresh loop also keeps T3 Code in step with the used-up marks: accounts
+ * the "ZCode · Auto" switcher took out go back in when their wait ends, and a
+ * disconnect whose write lost its race is finished (auto-disconnect.mjs). A
+ * Connect or Disconnect pressed here clears the mark first, so it wins.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -38,6 +43,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoState } from "./demo-data.mjs";
+import { clearAutoDisconnected, readAutoDisconnected, sweepAutoDisconnect } from "./auto-disconnect.mjs";
 import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { autoStatus, connectAccount, connectAuto, disconnectAccount, disconnectAuto, t3Status } from "./t3-connect.mjs";
@@ -128,6 +134,14 @@ function readAccounts(force) {
 	});
 	return inflight;
 }
+/** The auto-disconnect sweep's changes: the audit trail, and the Auto card's "Recent switches". */
+function logSweepEvent(e) {
+	logAction(`auto-t3     ${e.event} ${e.acct} (${e.name ?? "?"})`);
+	try {
+		appendFileSync(AUTO_LOG, JSON.stringify({ t: Date.now(), ...e }) + "\n");
+	} catch {}
+}
+
 async function probeAll() {
 	const data = await probeAccounts();
 	const now = Date.now();
@@ -139,6 +153,12 @@ async function probeAll() {
 		if (lines) appendFileSync(HISTORY_FILE, lines + "\n");
 	} catch {}
 	cache = { at: now, data };
+	// Between chats the app is the one that puts waited-out accounts back into
+	// T3 Code (with the tray on this runs around the clock). Best effort: what
+	// fails here waits for the next refresh.
+	try {
+		sweepAutoDisconnect({ accounts: data, labels: readLabels(), info: connectInfo(), log: logSweepEvent });
+	} catch {}
 	return data;
 }
 
@@ -361,6 +381,9 @@ async function findAccount(key) {
 
 async function connect(key) {
 	const a = await findAccount(key);
+	// A connect by hand is the owner's word: drop the automatic mark first, so
+	// the sweep never disconnects what was just connected (auto-disconnect.mjs).
+	clearAutoDisconnected(key);
 	// The nickname (if one is set) becomes the provider name; existing
 	// providers are never renamed by this, only new connects use it.
 	const id = connectAccount(a, { displayName: providerName(a), ...connectInfo() });
@@ -375,12 +398,15 @@ function providerName(a) {
 
 async function disconnect(key) {
 	const a = await findAccount(key);
+	// A disconnect by hand says "stay off": the sweep never reconnects it.
+	clearAutoDisconnected(key);
 	disconnectAccount(a);
 	logAction(`disconnect  ${a.key} (${a.user?.name ?? "?"})`);
 }
 
 async function removeAccount(key) {
 	const a = await findAccount(key);
+	clearAutoDisconnected(key); // gone accounts have nothing to come back to
 	disconnectAccount(a);
 	if (a.isMain) {
 		// Signing out leaves ~/.zcode itself alone: the ZCode app's own config
@@ -556,10 +582,12 @@ function demoApi(req, res, url) {
 	}
 	if (p === "/api/connect" && post && acct) {
 		acct.t3 = { connected: true, instanceId: `zcodeAcct_${key}`, displayName: providerName(acct), enabled: true, ours: true };
+		delete acct.autoOff; // like the real endpoint: a connect by hand clears the automatic mark
 		return json(res, 200, { ok: true });
 	}
 	if (p === "/api/disconnect" && post && acct) {
 		acct.t3 = { connected: false };
+		delete acct.autoOff; // like the real endpoint: a disconnect by hand says "stay off"
 		return json(res, 200, { ok: true });
 	}
 	if (p === "/api/label" && post) {
@@ -682,10 +710,11 @@ const server = http.createServer(async (req, res) => {
 			const accounts = await readAccounts(url.searchParams.get("refresh") === "1");
 			const t3 = t3Status(accounts);
 			const labels = readLabels();
+			const autoOff = readAutoDisconnected();
 			const { history, used } = readHistory();
 			return json(res, 200, {
 				// A duplicate folder reads the same balances as its original, so its use belongs to the original only.
-				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: a.duplicateOf ? null : (used[a.key] ?? null) })),
+				accounts: accounts.map((a) => ({ ...a, t3: t3[a.key] ?? { connected: false }, label: labels[a.key] ?? null, lastUsed: a.duplicateOf ? null : (used[a.key] ?? null), autoOff: autoOff[a.key] ?? null })),
 				history,
 				connect: connectInfo(),
 				auto: { ...autoStatus(), log: recentAutoLog() },

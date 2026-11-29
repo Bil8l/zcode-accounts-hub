@@ -336,6 +336,7 @@ code { font-family: var(--font-mono); }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Last use after the name: the name gives way first, these never shrink. */
 .row-name > .tag-live, .row-name > .tag-next { flex: none; }
+.row-head > .tag-off { flex: none; }
 .tag-next { color: var(--fg); font-weight: 600; }
 /* Read by screen readers, not shown. */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

@@ -84,7 +84,16 @@ The window closes its background server about a minute after you close it.
   `~/.zcode-accounts/used-up.json` until the reset, replaces the error with
   "<name>'s quota is used up. Send your message again to continue on
   <next>", and stops; T3 Code restarts the connection on the next message.
-  Picks and switches are logged in `~/.zcode-accounts/auto-switch.log`.
+  Picks, switches and the T3 disconnect / reconnect below are logged in
+  `~/.zcode-accounts/auto-switch.log`.
+- A used-up account also leaves T3 Code for the wait, disconnect only: the
+  switcher takes the account's own provider out of T3's settings (the
+  account's folder and sign-in are never touched, so reconnecting never
+  needs a new sign-in) and notes the wait in
+  `~/.zcode-accounts/auto-disconnect.json`. It goes back in on its own when
+  the wait ends: the app's refresh loop checks, and so does every new Auto
+  chat. Connect and Disconnect pressed in the app clear the note first, so a
+  choice made by hand always wins.
 - Subagents, skills, MCP servers and plugins are shared across accounts
   through folder links into `~/.zcode`. Removing an account never touches the
   originals.
@@ -104,7 +113,9 @@ The window closes its background server about a minute after you close it.
 | `hub/paths.mjs` | Where the bridge, the ZCode CLI and the node command T3 Code starts live on this platform (Windows or macOS) |
 | `hub/auto-bridge.mjs` | The "ZCode · Auto" switcher T3 Code runs per chat |
 | `hub/auto-pick.mjs`, `hub/used-up.mjs`, `hub/quota-error.mjs` | Its parts: which account, which are used up and until when, whether an error is a quota stop (the bridge's own classifier) |
+| `hub/auto-disconnect.mjs` | The used-up accounts' T3 connection: which are out and until when, and the sweep that puts them back once the wait ends |
 | `hub/tools/test-auto-pick.mjs`, `hub/tools/test-auto-bridge.mjs` | Their tests (the second runs the switcher end to end with a stand-in bridge) |
+| `hub/tools/test-auto-disconnect.mjs` | Tests for that sweep and its marks file |
 | `hub/setup-account.mjs` | Prepares a new account folder (shared links, 1M context rules) |
 | `hub/t3-connect.mjs` | Adds/removes a provider in T3 Code's `settings.json` |
 | `hub/ZCode Accounts.command` | macOS launcher: starts the app in the background and opens its window |
