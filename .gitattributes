@@ -43,3 +43,4 @@
 /.screens/ export-ignore
 /doramonitor-audit.html export-ignore
 /finalize-log.txt export-ignore
+*.cjs text eol=lf  

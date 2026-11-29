@@ -7,3 +7,4 @@ finalize-log.txt
 *.tmp
 node_modules/
 hub/.screens/
+dist/  
