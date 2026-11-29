@@ -1041,6 +1041,16 @@ function renderSettings() {
 	for (const b of document.querySelectorAll("#settings-form .seg-btn")) b.setAttribute("aria-pressed", String(String(s[b.dataset.set]) === b.dataset.val));
 	for (const c of document.querySelectorAll("#settings-form input[data-set]")) c.checked = !!s[c.dataset.set];
 }
+/* macOS has no tray icon: the same settings say "keep running" and "login" there. */
+if (window.ZCA_PLATFORM === "darwin") {
+	document.getElementById("set-close-hint").textContent = 'The app keeps running and checking quotas, so "In use" and the forecasts stay current.';
+	for (const b of document.querySelectorAll('#settings-form [data-set="closeToTray"]')) b.textContent = b.dataset.val === "true" ? "Keep running" : "Quit";
+	const box = document.querySelector('#settings-form [data-set="startWithWindows"]')?.closest(".set-text");
+	if (box) {
+		box.querySelector(".set-name").textContent = "Start at login";
+		box.querySelector(".hint").textContent = "Starts in the background when you sign in.";
+	}
+}
 let statusTimer = null;
 function settingsStatus(text) {
 	clearTimeout(statusTimer);

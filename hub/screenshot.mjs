@@ -27,7 +27,7 @@ const opt = (n, d) => {
 const outDir = path.resolve(args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--")) ?? path.join(HERE, ".screens"));
 const port = Number(opt("--port", 47400 + Math.floor(Math.random() * 500)));
 const height = Number(opt("--height", 820));
-const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
+const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"].find(existsSync);
 if (!edge) throw new Error("Microsoft Edge not found");
 mkdirSync(outDir, { recursive: true });
 
