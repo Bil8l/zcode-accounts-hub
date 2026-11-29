@@ -8,8 +8,11 @@
  * With no arguments it installs the app into the user's Programs area
  * (%LOCALAPPDATA%\Programs\ZCodeAccounts, per-user, no admin), installs the
  * bridge when a Node is present, writes the Desktop and Start menu shortcuts
- * and starts the app. Re-running it replaces the app tree; accounts and
- * settings in ~\.zcode-accounts live outside it and are never touched.
+ * and starts the app. Re-running it replaces the app tree: the running app is
+ * stopped first, the old tree is renamed aside and only deleted once the new
+ * one is in place, and a half-written install from an interrupted run is
+ * recovered. Accounts and settings in ~\.zcode-accounts live outside it and
+ * are never touched.
  *
  * Flags for scripts and tests:
  *   --version         print the setup version and exit
@@ -164,6 +167,39 @@ function defaultInstallDir() {
 	return path.join(local, "Programs", INSTALL_NAME);
 }
 
+/**
+ * Stop the processes holding the install tree open: the app server (node),
+ * its .vbs launcher (wscript), its Edge window (msedge) and the tray helper
+ * (powershell running tray.ps1); anything whose own executable lives inside
+ * the tree counts too. Replacing a live install used to leave a half-written
+ * one behind (an emptied hub next to the old root files, which then also
+ * looked like a foreign directory): the tree is only replaced after every
+ * holder is gone, and a refusal happens before anything is deleted.
+ */
+function stopTreeHolders(target) {
+	const found = spawnSync("powershell.exe", [
+		"-NoProfile", "-NonInteractive", "-Command",
+		"$t = $env:ZCA_SETUP_TARGET; if ($t) { $t = $t.ToLower() } else { exit 0 }; " +
+		"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($t) } | " +
+		"ForEach-Object { \"$($_.ProcessId)`t$($_.Name)\" }",
+	], { windowsHide: true, encoding: "utf8", timeout: 30_000, env: { ...process.env, ZCA_SETUP_TARGET: path.resolve(target) } });
+	if (found.status !== 0 || !found.stdout) return [];
+	const allow = new Set(["node.exe", "wscript.exe", "msedge.exe"]);
+	const pids = [];
+	for (const line of String(found.stdout).split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+		const tab = line.indexOf("\t");
+		if (tab <= 0) continue;
+		const pid = Number(line.slice(0, tab));
+		const name = line.slice(tab + 1).toLowerCase();
+		if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+		if (allow.has(name) || (name === "powershell.exe" && line.toLowerCase().includes("tray.ps1"))) pids.push(pid);
+	}
+	for (const pid of pids) {
+		spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 30_000 });
+	}
+	return pids;
+}
+
 function install(flags) {
 	const version = readAsset(VERSION_ASSET).toString("utf8").trim();
 	const target = path.resolve(flags.dir ?? defaultInstallDir());
@@ -188,13 +224,39 @@ function install(flags) {
 		}
 		if (existsSync(target)) {
 			const listing = readdirSync(target);
-			const oldInstall = existsSync(path.join(target, "hub", "accounts-app.mjs"));
-			if (!oldInstall && listing.length) {
+			const ours = existsSync(path.join(target, "VERSION")) || existsSync(path.join(target, "hub"));
+			if (!ours && listing.length) {
 				throw new Error(`${target} exists and is not a ZCodeAccounts install; clear it first (or pass --dir <path> with an empty folder)`);
 			}
-			rmSync(target, { recursive: true, force: true });
+			const holders = stopTreeHolders(target);
+			if (holders.length) console.log(`Stopped the running ZCode Accounts (process ${holders.join(", process ")}).`);
 		}
-		moveDir(staged, target);
+		// Replace by renaming the old tree aside first and deleting it only
+		// after the new one is in place: any failure leaves either the whole
+		// old install or the whole new one, never a half-written mix.
+		const backup = path.join(path.dirname(target), `${INSTALL_NAME}-old-${Date.now()}`);
+		let movedOld = false;
+		if (existsSync(target)) {
+			try {
+				moveDir(target, backup);
+				movedOld = true;
+			} catch {
+				throw new Error(`${target} is still held open by a running program; close ZCode Accounts (the tray too) and run this setup again`);
+			}
+		}
+		try {
+			moveDir(staged, target);
+		} catch (e) {
+			if (movedOld) moveDir(backup, target); // the old install goes back, nothing is lost
+			throw e;
+		}
+		if (movedOld) {
+			try {
+				rmSync(backup, { recursive: true, force: true });
+			} catch {
+				console.log(`NOTE: the previous install's leftover folder could not be removed: ${backup}`);
+			}
+		}
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
