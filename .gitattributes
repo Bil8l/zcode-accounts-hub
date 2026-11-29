@@ -15,11 +15,11 @@
 *.bat text eol=crlf
 
 # ---- Release zip ----
-# The Release workflow builds the release zip with `git archive`, which
-# includes tracked files only and leaves out everything marked export-ignore
-# below, plus untracked dev artifacts (.scratch/, logs/, .screens/, lessons/,
-# reference/, doramonitor-audit.html, finalize-log.txt, ...). Keep this list
-# in sync with what users should receive in a release download.
+# Release builds use `git archive`, which includes tracked files only and
+# leaves out everything marked export-ignore below, plus untracked dev
+# artifacts (.scratch/, logs/, .screens/, lessons/, reference/,
+# doramonitor-audit.html, finalize-log.txt, ...). Keep this list in sync
+# with what users should receive in a release download.
 
 # CI, templates and repo hygiene are dev-only
 /.github/ export-ignore

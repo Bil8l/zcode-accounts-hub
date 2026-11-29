@@ -62,9 +62,11 @@ Re-render when you change the UI and attach the new screenshots to your PR.
 
 ## Releases
 
-Releases are automated: push a tag `v<semver>` (e.g. `v0.1.0`) and the
-Release workflow builds `zcode-accounts-<semver>.zip` plus
-`SHA256SUMS.txt` and publishes both on the GitHub Release with
-auto-generated notes. The release contract is documented at the top of
-`.github/workflows/release.yml`. See [docs/ROADMAP.md](docs/ROADMAP.md) for
-how a release reaches the app's auto-update.
+Releases are built locally, no CI jobs involved. From a clean checkout:
+`node hub/tools/build-installers.mjs --release` builds
+`zcode-accounts-<semver>.zip` plus `SHA256SUMS.txt`, a Windows setup
+executable and a macOS app bundle, then creates the GitHub Release
+`v<semver>` with auto-generated notes via `gh`. The asset-name contract
+(`zcode-accounts-<semver>.zip`, `SHA256SUMS.txt`) is what the app's
+auto-update consumes. See [docs/ROADMAP.md](docs/ROADMAP.md) for how a
+release reaches the app.

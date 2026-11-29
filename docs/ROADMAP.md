@@ -3,10 +3,11 @@
 Candidate features, roughly in order of interest. Everything ships through
 the same loop (setup in CONTRIBUTING.md):
 
-> PR → CI (Windows, macOS, Linux · Node 20) → merge into `main` → tag
-> `v<semver>` → the Release workflow builds `zcode-accounts-<semver>.zip` +
-> `SHA256SUMS.txt` and publishes the GitHub Release → the app's auto-update
-> picks it up.
+> PR → CI (Windows, macOS, Linux · Node 20) → merge into `main` → build
+> locally with `node hub/tools/build-installers.mjs --release`: it builds
+> `zcode-accounts-<semver>.zip` + `SHA256SUMS.txt` + the installer
+> executables and publishes the GitHub Release `v<semver>` → the app's
+> auto-update picks it up.
 
 ## Candidates
 

@@ -129,9 +129,11 @@ and the T3 patch after a T3 Code update.
 
 The repo runs CI on every PR (Windows, macOS and Linux runners, Node 20:
 syntax-check of every tracked `.mjs`, then every `hub/tools/test-*.mjs`).
-Releases are automated: pushing a tag `v<semver>` (e.g. `v0.1.0`) builds
-`zcode-accounts-<semver>.zip` plus `SHA256SUMS.txt` and publishes them on
-the GitHub Release.
+Releases are built locally, no CI jobs involved: run
+`node hub/tools/build-installers.mjs --release` and it produces
+`zcode-accounts-<semver>.zip` plus `SHA256SUMS.txt`, a double-click setup
+executable for Windows and a macOS app bundle, then publishes them on the
+GitHub Release `v<semver>` with `gh`.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, running the app and tests,
   screenshots, branch naming, the PR checklist.
