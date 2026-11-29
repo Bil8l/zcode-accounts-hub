@@ -1,5 +1,7 @@
 # ZCode Accounts Hub
 
+[![CI](https://github.com/Bil8l/zcode-accounts-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Bil8l/zcode-accounts-hub/actions/workflows/ci.yml)
+
 Tools that run several ZCode (Z.AI) accounts side by side in T3 Code, plus the
 patches that make the `zcode-acp-server` bridge work well with T3 Code.
 
@@ -77,3 +79,17 @@ The window closes its background server about a minute after you close it.
 
 Re-run `node patch-zcode-acp-server.mjs` after updating `zcode-acp-server`,
 and the T3 patch after a T3 Code update.
+
+## Development & releases
+
+The repo runs CI on every PR (Windows, macOS and Linux runners, Node 20:
+syntax-check of every tracked `.mjs`, then every `hub/tools/test-*.mjs`).
+Releases are automated: pushing a tag `v<semver>` (e.g. `v0.1.0`) builds
+`zcode-accounts-<semver>.zip` plus `SHA256SUMS.txt` and publishes them on
+the GitHub Release.
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): setup, running the app and tests,
+  screenshots, branch naming, the PR checklist.
+- [docs/ROADMAP.md](docs/ROADMAP.md): candidate features and the shipping
+  loop (PR → CI → tag `v*` → Release → in-app auto-update).
+- [SECURITY.md](SECURITY.md): how to report security issues privately.

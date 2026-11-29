@@ -1,0 +1,9 @@
+{
+  "name": "zcode-accounts-hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node hub/accounts-app.mjs",
+    "test": "node hub/tools/test-auto-pick.mjs && node hub/tools/test-auto-bridge.mjs && node hub/tools/test-forecast.mjs && node hub/tools/test-rank.mjs"
+  }
+}
