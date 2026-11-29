@@ -36,9 +36,10 @@ export async function loadQuotaClassifier(distDir) {
 	try {
 		const mod = await import(pathToFileURL(path.join(distDir, "quota", "resume.js")).href);
 		if (typeof mod.classifyQuotaExhaustion === "function") {
+			// The bridge's verdict is final, a "no" included (e.g. a workflow stop it knows is not quota).
 			return (error) => {
 				try {
-					return mod.classifyQuotaExhaustion(error) ?? fallbackClassify(error);
+					return mod.classifyQuotaExhaustion(error);
 				} catch {
 					return fallbackClassify(error);
 				}

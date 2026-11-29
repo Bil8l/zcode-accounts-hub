@@ -153,8 +153,11 @@ try {
 	const refused = JSON.parse((await s4.waitFor(byId(2))) ?? "{}");
 	check("all used up: a new session is refused with the reason and when one is back", /used up or unavailable/.test(refused.error?.message) && /first one back is Quota A/.test(refused.error?.message), refused.error?.message);
 	check("all used up: no bridge is started", runs().length === before);
-	s4.p.stdin.end();
-	await Promise.race([s4.exited, sleep(3000)]);
+	writeFileSync(USED_UP, "{}"); // the account's used-up mark ends
+	s4.send({ jsonrpc: "2.0", id: 3, method: "session/new", params: {} });
+	const free = JSON.parse((await s4.waitFor(byId(3))) ?? "{}");
+	check("once one is free again, the reply says so and names it", /free again.*continue on Quota A/.test(free.error?.message), free.error?.message);
+	check("and the switcher exits, so the next try starts on that account", (await Promise.race([s4.exited, sleep(3000).then(() => "running")])) !== "running");
 } finally {
 	await sleep(200);
 	try { rmSync(dir, { recursive: true, force: true }); } catch {}

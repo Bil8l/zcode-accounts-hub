@@ -374,6 +374,9 @@ try {
 	await evalJs(`document.querySelector('#auto-card [data-act="auto-disconnect"]').click()`);
 	await waitFor(`document.querySelector('#auto-card .conn-t3-text')?.textContent === 'Not in T3 Code'`, "Auto disconnect to finish");
 	check("Disconnect turns Auto off, with a Connect button back", await evalJs(`!!document.querySelector('#auto-card [data-act="auto-connect"]')`));
+	await waitFor(`document.activeElement?.dataset?.act === 'auto-connect'`, "focus on the new Connect button", 2500).catch(() => {});
+	check("keyboard focus moves to the new Connect button", (await evalJs(`document.activeElement?.dataset?.act ?? document.activeElement?.tagName`)) === "auto-connect", await evalJs(`document.activeElement?.dataset?.act ?? document.activeElement?.tagName`));
+	check("an open switch log stays open across the rebuild", await evalJs(`!!document.querySelector('#auto-card details[open]')`));
 	await evalJs(`document.querySelector('#auto-card [data-act="auto-connect"]').click()`);
 	await waitFor(`document.querySelector('#auto-card .conn-t3-text')?.textContent === 'Connected'`, "Auto connect to finish");
 	check("Connect turns Auto back on", true);

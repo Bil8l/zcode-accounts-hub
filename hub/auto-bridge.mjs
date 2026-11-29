@@ -58,6 +58,8 @@ async function loadAccounts(now) {
 		if (Array.isArray(cached.accounts) && now - cached.at < CACHE_MS && now >= cached.at) return cached.accounts;
 	} catch {}
 	const accounts = await probeAccounts();
+	// Don't keep a failed read (offline, Z.AI down) for a minute: only cache when some account answered.
+	if (!accounts.some((a) => a.ok)) return accounts;
 	try {
 		const tmp = `${CACHE_FILE}.${process.pid}.tmp`;
 		writeFileSync(tmp, JSON.stringify({ at: now, accounts }));
@@ -100,14 +102,23 @@ const parse = (line) => {
 };
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 
-/** No account can take work: answer the protocol so T3 Code shows the reason, then wait for stdin to close. */
-function serveNoAccount(choice) {
-	const text = `Every ZCode account is used up or unavailable right now.${backText(choice)}`;
-	lines(process.stdin, (line) => {
+/**
+ * No account can take work: answer the protocol so T3 Code shows the reason.
+ * Each later request checks again; once an account is free (a used-up mark
+ * ended, a refill), the reply says so and the switcher exits, so T3 Code's
+ * next try starts a fresh switcher on that account.
+ */
+function serveNoAccount(choice, repick) {
+	lines(process.stdin, async (line) => {
 		const msg = parse(line);
 		if (!msg || msg.id === undefined || !msg.method) return;
 		if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion ?? 1, agentCapabilities: {}, authMethods: [] } });
-		send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: text } });
+		const now = await repick().catch(() => choice);
+		if (now.pick) {
+			log({ event: "free-again", acct: now.pick.key });
+			return process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: `A ZCode account is free again. Send your message again to continue on ${now.name}.` } }) + "\n", () => process.exit(0));
+		}
+		send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: `Every ZCode account is used up or unavailable right now.${backText(now)}` } });
 	}, () => process.exit(0));
 }
 
@@ -118,12 +129,20 @@ function killTree(pid) {
 	else try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} }
 }
 
-/** A detached watcher that ends the bridge's tree if this process dies without cleaning up. */
+/**
+ * A detached watcher that ends the bridge's tree if this process dies without
+ * cleaning up. A normal end kills the watcher first, so it never acts on a
+ * pid that has since been reused.
+ */
 function watchForOrphan(childPid) {
 	const script = `const [p,c]=process.argv.slice(1).map(Number);const alive=(x)=>{try{process.kill(x,0);return true}catch{return false}};const t=setInterval(()=>{if(!alive(c)){clearInterval(t);return}if(!alive(p)){clearInterval(t);if(process.platform==="win32")require("child_process").spawnSync("taskkill",["/PID",String(c),"/T","/F"],{windowsHide:true,stdio:"ignore"});else try{process.kill(c,"SIGKILL")}catch{}}},2000);`;
 	try {
-		spawn(process.execPath, ["-e", script, String(process.pid), String(childPid)], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-	} catch {}
+		const w = spawn(process.execPath, ["-e", script, String(process.pid), String(childPid)], { detached: true, stdio: "ignore", windowsHide: true });
+		w.unref();
+		return w.pid;
+	} catch {
+		return null;
+	}
 }
 
 async function main() {
@@ -134,7 +153,13 @@ async function main() {
 	const choice = pickAccount({ accounts, history, usedUp: readUsedUp(now), labels, now });
 	if (!choice.pick) {
 		log({ event: "none", comesBackAt: choice.comesBackAt });
-		return serveNoAccount(choice);
+		// Re-check with fresh balances (cached CACHE_MS) and fresh used-up marks.
+		const repick = async () => {
+			const t = Date.now();
+			const again = pickAccount({ accounts: await loadAccounts(t), history, usedUp: readUsedUp(t), labels, now: t });
+			return { ...again, name: again.pick ? accountName(again.pick, labels) : null };
+		};
+		return serveNoAccount(choice, repick);
 	}
 	const account = choice.pick;
 	const name = accountName(account, labels);
@@ -145,12 +170,16 @@ async function main() {
 		stdio: ["pipe", "pipe", "inherit"],
 		windowsHide: true,
 	});
-	watchForOrphan(child.pid);
+	const watcher = watchForOrphan(child.pid);
 	let ending = false;
+	let bridgeExited = false;
+	child.on("exit", () => (bridgeExited = true));
 	const end = (code) => {
 		if (ending) return;
 		ending = true;
-		killTree(child.pid);
+		if (watcher) try { process.kill(watcher); } catch {}
+		// Once the bridge has exited its pid may be reused: only end a tree that is still ours.
+		if (!bridgeExited) killTree(child.pid);
 		process.exit(code);
 	};
 	// "close", not "exit": the bridge's last lines are read before the switcher ends.
@@ -180,8 +209,14 @@ async function main() {
 		if (!quota) return void process.stdout.write(line + "\n");
 
 		// This account is used up: remember it, say where the chat goes next, and stop.
-		const until = markUsedUp(account.key, quota.resetAt);
-		const after = pickAccount({ accounts, history, usedUp: readUsedUp(), labels });
+		// A failed write (the file busy with another chat) still forwards the message; only later chats lose the mark.
+		let until;
+		try {
+			until = markUsedUp(account.key, quota.resetAt);
+		} catch {
+			until = Number.isFinite(quota.resetAt) && quota.resetAt > Date.now() ? quota.resetAt : Date.now() + 60 * 60_000;
+		}
+		const after = pickAccount({ accounts, history, usedUp: { ...readUsedUp(), [account.key]: until }, labels });
 		const nextText = after.pick
 			? `Send your message again to continue on ${accountName(after.pick, labels)}.`
 			: `Every other account is used up too.${backText(after)}`;

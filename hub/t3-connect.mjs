@@ -26,7 +26,7 @@ const envValue = (inst, name) => {
 };
 const norm = (p) => (p ? path.resolve(p).toLowerCase() : "");
 const isZcodeBridge = (inst) =>
-	inst?.driver === "acpRegistry" && (inst.config?.commandArgs ?? []).some((a) => /zcode-acp-server/i.test(String(a)));
+	inst?.driver === "acpRegistry" && !/auto-bridge\.mjs$/i.test(String(inst.config?.commandArgs?.[0] ?? "")) && (inst.config?.commandArgs ?? []).some((a) => /zcode-acp-server/i.test(String(a)));
 
 export function instanceIdFor(accountKey) {
 	const slug = accountKey.replace(/[^a-zA-Z0-9_-]/g, "").replace(/^[^a-zA-Z]+/, "") || "account";

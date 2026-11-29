@@ -46,6 +46,7 @@ const state = {
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
+	autoLogOpen: false, // the Auto card's "Recent switches" is open (kept across refreshes)
 	loading: false, // a load() is in flight
 	settings: { lowPct: 20 }, // /api/settings answer (the server keeps them)
 };
@@ -677,7 +678,7 @@ function autoCardHtml() {
 		: `<button class="btn btn-primary" type="button" data-act="auto-connect"><span class="btn-label">Connect to T3 Code</span></button>`;
 	const log = (auto.log ?? []).map(autoLogText);
 	const logHtml = log.length
-		? `<details><summary>Recent switches</summary><ul class="auto-log">${log.map(([t, text]) => `<li><span class="auto-log-t">${esc(t)}</span>${esc(text)}</li>`).join("")}</ul></details>`
+		? `<details data-auto-log${state.autoLogOpen ? " open" : ""}><summary>Recent switches</summary><ul class="auto-log">${log.map(([t, text]) => `<li><span class="auto-log-t">${esc(t)}</span>${esc(text)}</li>`).join("")}</ul></details>`
 		: "";
 	return `<section class="card auto-card">
 <div class="conn-head"><span class="avatar avatar-lg auto-avatar" aria-hidden="true">A</span><div class="conn-who"><div class="conn-name"><span>ZCode · Auto</span></div><div class="conn-mail">Each new chat runs on the "Next up" account. When one runs out, the next message moves on.</div></div></div>
@@ -883,7 +884,12 @@ async function runAction(btn) {
 			await pause(600); // the spinner stays long enough to register
 			zcaMotion.toast(`Disconnected ${auto ? who : accountName(a)} from T3 Code`, { kind: "info" });
 		}
-		if (auto) patch($("auto-card"), ""); // rebuild the card from the fresh answer
+		if (auto) {
+			await load(true);
+			// The card was rebuilt with the other button: keep keyboard focus on it.
+			$("auto-card").querySelector("[data-act^='auto-']")?.focus();
+			return;
+		}
 	} else if (act === "remove") {
 		btn.disabled = true;
 		btn.textContent = "Removing…";
@@ -905,6 +911,9 @@ async function runAction(btn) {
 	rowCache.delete(key); connectCache.delete(key); // rebuild that row even if the data looks the same
 	await load(true);
 }
+
+// "toggle" doesn't bubble: listen in the capture phase.
+document.addEventListener("toggle", (e) => { if (e.target.matches?.("[data-auto-log]")) state.autoLogOpen = e.target.open; }, true);
 
 document.addEventListener("click", (e) => {
 	const copy = e.target.closest("[data-copy]");

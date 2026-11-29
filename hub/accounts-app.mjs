@@ -38,7 +38,7 @@ import { demoState } from "./demo-data.mjs";
 import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { autoStatus, connectAccount, connectAuto, disconnectAccount, disconnectAuto, t3Status } from "./t3-connect.mjs";
-import { ACCOUNTS_ROOT, BRIDGE, HISTORY_DAYS, HISTORY_FILE, MAIN_TREE, probeAccounts, readHistory, ZCODE_BIN } from "./accounts.mjs";
+import { ACCOUNTS_ROOT, BRIDGE, HISTORY_DAYS, HISTORY_FILE, MAIN_TREE, probe, probeAccounts, readHistory, ZCODE_BIN } from "./accounts.mjs";
 import { clean as cleanSettings, DEFAULTS, readSettings, writeSettings } from "./settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
