@@ -205,8 +205,10 @@ try {
 	check("row chip centers against the whole .row-main block", align.self === "center" && align.off <= 1, JSON.stringify(align));
 	check("row chip has no negative margin fudge", parseFloat(align.mt) === 0, align.mt);
 	// Sorting reorders the rows; the color must follow the account, not the position.
+	const orderBefore = await evalJs(rows());
 	await evalJs(`document.querySelector('#sort-seg [data-sort="recent"]').click()`);
 	await sleep(100);
+	check("the re-sort actually moves rows", JSON.stringify(await evalJs(rows())) !== JSON.stringify(orderBefore));
 	const sorted = await evalJs(`Object.fromEntries([...document.querySelectorAll('#acct-list .row .avatar')].map(el => [el.closest('.acct').dataset.acct, el.dataset.c]))`);
 	const sameColors = JSON.stringify(Object.entries(sorted).sort()) === JSON.stringify(Object.entries(rowColors).sort());
 	check("chip color follows the account key across a re-sort", sameColors, JSON.stringify([rowColors, sorted]));
