@@ -80,6 +80,7 @@ export function demoState(now = Date.now()) {
 				bal("b6", "GLM-5.3-Flash", "ZCode Start Plan", "daily", 5_000_000, 0, 80),
 			],
 			t3: { connected: false },
+			autoOff: refillMs, // the switcher disconnected her while used up; back at the daily refill
 		},
 		{
 			key: "acct-demo-empty",
@@ -175,12 +176,14 @@ export function demoState(now = Date.now()) {
 	};
 	for (const a of accounts) a.lastUsed = used[a.key] ?? null;
 	// ZCode · Auto, connected, with a short switch log (newest first, as the server sends it):
-	// Mira ran out, so the next chats went to Stock (the "Next up" account).
+	// Mira ran out, so the next chats went to Stock (the "Next up" account);
+	// the switcher also disconnected her provider from T3 Code until the refill.
 	const auto = {
 		connected: true,
 		enabled: true,
 		log: [
 			{ t: now - 2 * 60_000, event: "pick", acct: "acct-demo-stock" },
+			{ t: now - 24 * 60_000, event: "t3-out", acct: "acct-demo-low" },
 			{ t: now - 25 * 60_000, event: "used-up", acct: "acct-demo-low", next: "acct-demo-stock" },
 			{ t: now - 70 * 60_000, event: "pick", acct: "acct-demo-low" },
 		],

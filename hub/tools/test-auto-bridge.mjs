@@ -7,6 +7,8 @@
  * byte both ways, a quota stop marks the account and names the next one, the
  * next chat runs on that one, "all used up" is answered with the reason, and
  * the bridge never outlives the switcher (closed stdin, or killed outright).
+ * A quota stop also disconnects the account's own T3 Code provider (never the
+ * account), and a chat whose account's wait ended connects it back.
  *
  * Run: node hub/tools/test-auto-bridge.mjs   (exit 0 when all pass)
  */
@@ -63,7 +65,9 @@ const acct = (key, name, endsInH) => ({ key, ok: true, isMain: false, tree: path
 const ACCOUNTS = path.join(dir, "accounts.json");
 const USED_UP = path.join(dir, "used-up.json");
 const LOG = path.join(dir, "auto-switch.log");
-const env = { ...process.env, ZCA_AUTO_BRIDGE: STANDIN, ZCA_AUTO_ACCOUNTS: ACCOUNTS, ZCA_USED_UP_FILE: USED_UP, ZCA_AUTO_LOG: LOG, ZCA_AUTO_CACHE: path.join(dir, "cache.json"), ZCA_LABELS_FILE: path.join(dir, "labels.json") };
+const T3_SETTINGS = path.join(dir, "settings.json");
+const MARKS = path.join(dir, "auto-disconnect.json");
+const env = { ...process.env, ZCA_AUTO_BRIDGE: STANDIN, ZCA_AUTO_ACCOUNTS: ACCOUNTS, ZCA_USED_UP_FILE: USED_UP, ZCA_AUTO_LOG: LOG, ZCA_AUTO_CACHE: path.join(dir, "cache.json"), ZCA_LABELS_FILE: path.join(dir, "labels.json"), ZCA_T3_SETTINGS: T3_SETTINGS, ZCA_AUTO_DISCONNECT_FILE: MARKS };
 const runs = () => (existsSync(path.join(dir, "runs.ndjson")) ? readFileSync(path.join(dir, "runs.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -86,6 +90,10 @@ const byId = (id) => (l) => { try { return JSON.parse(l).id === id; } catch { re
 try {
 	// "quota-a" ends first so it's picked first; it then fails for quota.
 	writeFileSync(ACCOUNTS, JSON.stringify([acct("quota-a", "Quota A", 10), acct("fine-b", "Fine B", 20), acct("broken-c", "Broken C", 30)]));
+	// quota-a starts connected to T3 Code (the app's own provider), so the quota
+	// stop has something to disconnect. Marks and settings start empty.
+	writeFileSync(T3_SETTINGS, JSON.stringify({ providerInstances: { "zcodeAcct_quota-a": { driver: "acpRegistry", displayName: "ZCode · Quota A", enabled: true, environment: [{ name: "ZCODE_BIN", value: "zcode.cjs" }, { name: "ZCODE_HOME", value: path.join(dir, "quota-a", ".zcode") }], config: { source: "local", commandPath: "node", commandArgs: ["C:\\npm\\node_modules\\zcode-acp-server\\dist\\index.js"] } } }, favorites: [], providerModelPreferences: {} }, null, 2));
+	writeFileSync(MARKS, "{}");
 
 	/* 1. pick + pass-through + quota stop */
 	const s1 = start();
@@ -108,6 +116,11 @@ try {
 	check("the account is marked used up for later chats", marks["quota-a"] > Date.now(), JSON.stringify(marks));
 	const logLines = readFileSync(LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 	check("the log records the pick and the switch", logLines.some((e) => e.event === "pick" && e.acct === "quota-a") && logLines.some((e) => e.event === "used-up" && e.acct === "quota-a" && e.next === "fine-b"), JSON.stringify(logLines));
+	const t3 = JSON.parse(readFileSync(T3_SETTINGS, "utf8"));
+	check("the used-up account is disconnected from T3 Code", !t3.providerInstances["zcodeAcct_quota-a"], JSON.stringify(Object.keys(t3.providerInstances ?? {})));
+	const autoMarks = JSON.parse(readFileSync(MARKS, "utf8"));
+	check("its automatic mark keeps the wait", autoMarks["quota-a"] > Date.now(), JSON.stringify(autoMarks));
+	check("the log records the T3 disconnect", logLines.some((e) => e.event === "t3-out" && e.acct === "quota-a"), JSON.stringify(logLines));
 
 	/* 2. the next chat runs on the next account; other errors pass through untouched */
 	const s2 = start();
@@ -159,6 +172,20 @@ try {
 	const free = JSON.parse((await s4.waitFor(byId(3))) ?? "{}");
 	check("once one is free again, the reply says so and names it", /free again.*continue on Quota A/.test(free.error?.message), free.error?.message);
 	check("and the switcher exits, so the next try starts on that account", (await Promise.race([s4.exited, sleep(3000).then(() => "running")])) !== "running");
+
+	/* 5. the wait ended: the next chat puts the account back into T3 Code */
+	const before5 = runs().length;
+	writeFileSync(MARKS, JSON.stringify({ "quota-a": Date.now() - 1000 })); // the automatic wait is over
+	const s5 = start();
+	s5.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } });
+	const init5 = JSON.parse((await s5.waitFor(byId(1))) ?? "{}");
+	check("after the wait, initialize is answered again", init5.result?.protocolVersion === 1, JSON.stringify(init5));
+	const back = JSON.parse(readFileSync(T3_SETTINGS, "utf8")).providerInstances["zcodeAcct_quota-a"];
+	check("the waited-out account is connected to T3 Code again", back?.enabled === true && back?.displayName === "ZCode · Quota A", JSON.stringify(back));
+	check("its mark is dropped once it is back", JSON.parse(readFileSync(MARKS, "utf8"))["quota-a"] === undefined, readFileSync(MARKS, "utf8"));
+	check("and the chat runs on it", runs().length > before5 && runs().at(-1)?.home.includes("quota-a"), JSON.stringify(runs()));
+	s5.p.stdin.end();
+	await Promise.race([s5.exited, sleep(5000)]);
 } finally {
 	await sleep(200);
 	try { rmSync(dir, { recursive: true, force: true }); } catch {}

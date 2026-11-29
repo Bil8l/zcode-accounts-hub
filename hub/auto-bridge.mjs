@@ -12,6 +12,14 @@
  * exits. T3 Code restarts the chat's connection on the next message, and the
  * new switcher picks the next account.
  *
+ * A used-up account also leaves T3 Code for the wait: the switcher disconnects
+ * its own provider (disconnect only: the account's folder and sign-in stay,
+ * so nothing ever needs a new sign-in) and notes the wait in
+ * ~/.zcode-accounts/auto-disconnect.json. It goes back in on its own when the
+ * wait ends: this switcher checks at every chat start and when an account
+ * comes back, the app's refresh loop checks in between (auto-disconnect.mjs).
+ * A Connect or Disconnect pressed in the app clears the note, so it wins.
+ *
  * When no account can take work, it answers the protocol itself: `initialize`
  * normally, every other request with an error saying when the first account
  * comes back.
@@ -28,14 +36,18 @@
  *   ZCA_AUTO_BRIDGE=<script>   run this instead of the real bridge
  *   ZCA_AUTO_ACCOUNTS=<file>   read accounts from this JSON instead of probing
  *   ZCA_AUTO_LOG, ZCA_AUTO_CACHE, ZCA_USED_UP_FILE   other file paths
+ *   ZCA_T3_SETTINGS, ZCA_AUTO_DISCONNECT_FILE   other T3 settings / auto-disconnect marks
  */
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { ACCOUNTS_ROOT, BRIDGE, probeAccounts, readHistory } from "./accounts.mjs";
+import { ACCOUNTS_ROOT, BRIDGE, probeAccounts, readHistory, ZCODE_BIN } from "./accounts.mjs";
 import { accountName, pickAccount } from "./auto-pick.mjs";
+import { markAutoDisconnected, sweepAutoDisconnect } from "./auto-disconnect.mjs";
 import { readLabels } from "./labels.mjs";
+import { nodeCommand } from "./paths.mjs";
 import { loadQuotaClassifier } from "./quota-error.mjs";
+import { disconnectAccount, t3Status } from "./t3-connect.mjs";
 import { markUsedUp, readUsedUp } from "./used-up.mjs";
 
 const BRIDGE_SCRIPT = process.env.ZCA_AUTO_BRIDGE || BRIDGE;
@@ -145,18 +157,31 @@ function watchForOrphan(childPid) {
 	}
 }
 
+/** The connect values the sweep reconnects with: the real bridge, this node. */
+const reconnectInfo = () => ({ bridge: BRIDGE, zcodeBin: ZCODE_BIN, executable: nodeCommand() });
+
 async function main() {
 	const now = Date.now();
 	const labels = readLabels();
 	const [accounts, isQuota] = await Promise.all([loadAccounts(now), loadQuotaClassifier(path.dirname(BRIDGE_SCRIPT))]);
 	const { history } = readHistory(now);
+	// Accounts whose wait ended go back into T3 Code before this chat starts
+	// (best effort: a lost race waits for the next sweep).
+	try {
+		sweepAutoDisconnect({ accounts, labels, info: reconnectInfo(), log });
+	} catch {}
 	const choice = pickAccount({ accounts, history, usedUp: readUsedUp(now), labels, now });
 	if (!choice.pick) {
 		log({ event: "none", comesBackAt: choice.comesBackAt });
 		// Re-check with fresh balances (cached CACHE_MS) and fresh used-up marks.
 		const repick = async () => {
 			const t = Date.now();
-			const again = pickAccount({ accounts: await loadAccounts(t), history, usedUp: readUsedUp(t), labels, now: t });
+			const fresh = await loadAccounts(t);
+			const again = pickAccount({ accounts: fresh, history, usedUp: readUsedUp(t), labels, now: t });
+			// An account that just came back goes straight back into T3 Code.
+			try {
+				sweepAutoDisconnect({ accounts: fresh, labels, info: reconnectInfo(), log });
+			} catch {}
 			return { ...again, name: again.pick ? accountName(again.pick, labels) : null };
 		};
 		return serveNoAccount(choice, repick);
@@ -215,6 +240,20 @@ async function main() {
 			until = markUsedUp(account.key, quota.resetAt);
 		} catch {
 			until = Number.isFinite(quota.resetAt) && quota.resetAt > Date.now() ? quota.resetAt : Date.now() + 60 * 60_000;
+		}
+		// Also take the account's own provider out of T3 Code for the wait, but
+		// only when it was in: what was never connected has nothing to come back
+		// to. The mark is written first, so a sweep finishes a disconnect whose
+		// write lost its race (auto-disconnect.mjs). Disconnect only: the
+		// account's folder and sign-in stay, so nothing ever needs a new sign-in.
+		try {
+			if (t3Status([account])[account.key]?.connected) {
+				markAutoDisconnected(account.key, until);
+				const changed = disconnectAccount(account);
+				log({ event: "t3-out", acct: account.key, name, until, changed });
+			}
+		} catch (e) {
+			log({ event: "t3-out-failed", acct: account.key, message: String(e?.message ?? e) });
 		}
 		const after = pickAccount({ accounts, history, usedUp: { ...readUsedUp(), [account.key]: until }, labels });
 		const nextText = after.pick
