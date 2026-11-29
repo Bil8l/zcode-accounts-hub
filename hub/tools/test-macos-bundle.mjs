@@ -36,7 +36,6 @@ import {
 } from "./build-installers.mjs";
 
 const MAC = process.platform === "darwin";
-const POSIX = process.platform !== "win32";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 if (process.env.ZCA_MACOS_BUNDLE_FULL !== "1") {
