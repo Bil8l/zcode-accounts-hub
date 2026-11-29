@@ -10,6 +10,10 @@
 *.command text eol=lf
 *.sh text eol=lf
 
+# Windows batch files want CRLF everywhere.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
 # ---- Release zip ----
 # The Release workflow builds the release zip with `git archive`, which
 # includes tracked files only and leaves out everything marked export-ignore
