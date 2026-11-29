@@ -205,7 +205,7 @@ try {
 	check("row chip centers against the whole .row-main block", align.self === "center" && align.off <= 1, JSON.stringify(align));
 	check("row chip has no negative margin fudge", parseFloat(align.mt) === 0, align.mt);
 	// Sorting reorders the rows; the color must follow the account, not the position.
-	await evalJs(`document.querySelector('#sort-seg [data-sort="name"]').click()`);
+	await evalJs(`document.querySelector('#sort-seg [data-sort="recent"]').click()`);
 	await sleep(100);
 	const sorted = await evalJs(`Object.fromEntries([...document.querySelectorAll('#acct-list .row .avatar')].map(el => [el.closest('.acct').dataset.acct, el.dataset.c]))`);
 	const sameColors = JSON.stringify(Object.entries(sorted).sort()) === JSON.stringify(Object.entries(rowColors).sort());
@@ -255,12 +255,12 @@ try {
 	const order0 = await evalJs(rows());
 	const pressedSort = () => evalJs(`[...document.querySelectorAll('#sort-seg [aria-pressed="true"]')].map(b => b.dataset.sort)`);
 	const sortBy = async (key) => { await evalJs(`document.querySelector('#sort-seg [data-sort="${key}"]').click()`); await sleep(100); };
-	check("sort is a row of buttons, 'Use first' pressed by default", JSON.stringify(await pressedSort()) === '["use"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
+	check("sort is a row of buttons, 'Use first' pressed by default", JSON.stringify(await pressedSort()) === '["use"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 3);
 	check("default 'Use first': the grant that ends soonest leads, not the one with most at risk", JSON.stringify(order0) === JSON.stringify(USE_ORDER), JSON.stringify(order0));
 	check("the use-first button reads 'Use first'", (await evalJs(`document.querySelector('#sort-seg [data-sort="use"]').textContent`)) === "Use first");
 	const nextUpRows = () => evalJs(`[...document.querySelectorAll('#acct-list .tag-next')].map(t => t.closest('.acct').dataset.acct)`);
 	check("exactly one 'Next up' tag, on the top 'Use first' account", JSON.stringify(await nextUpRows()) === '["acct-demo-stock"]', JSON.stringify(await nextUpRows()));
-	check("'Least left' and 'Runs out first' are gone", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"], #sort-seg [data-sort="runout"]')`));
+	check("'Least left', 'Name' and 'Runs out first' are gone", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"], #sort-seg [data-sort="name"], #sort-seg [data-sort="runout"]')`));
 	const QUOTA_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	await sortBy("quota");
 	const orderQ = await evalJs(rows());
@@ -275,19 +275,18 @@ try {
 	check("accounts in use show an 'In use' tag", (await evalJs(`[...document.querySelectorAll('#acct-list .tag-live')].map(t => t.closest('.acct').dataset.acct).sort().join()`)) === "acct-demo-stock,main");
 	check("other used accounts show 'used … ago'", /used 2\d min ago$/.test(await usedText("acct-demo-low")), JSON.stringify(await usedText("acct-demo-low")));
 	check("never-used accounts show neither", !/In use|used /.test(await usedText("acct-demo-empty")));
-	await sortBy("name");
-	const NAME_ORDER = ["acct-demo-out", "main", "acct-demo-low", "acct-demo-empty", "acct-demo-dup", "acct-demo-stock"];
-	const order1 = await evalJs(rows());
-	check("name sort reorders rows", JSON.stringify(order1) === JSON.stringify(NAME_ORDER), JSON.stringify(order1));
 	await navigate();
-	check("sort choice remembered after reload", JSON.stringify(await pressedSort()) === '["name"]', JSON.stringify(await pressedSort()));
-	check("sorted order restored after reload", JSON.stringify(await evalJs(rows())) === JSON.stringify(NAME_ORDER), JSON.stringify(await evalJs(rows())));
+	check("sort choice remembered after reload", JSON.stringify(await pressedSort()) === '["recent"]', JSON.stringify(await pressedSort()));
+	check("sorted order restored after reload", JSON.stringify(await evalJs(rows())) === JSON.stringify(RECENT_ORDER), JSON.stringify(await evalJs(rows())));
 	await sortBy("use");
 	await navigate();
 	check("a new sort ('use') is remembered after reload too", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
-	await evalJs(`localStorage.setItem("sort", "runout")`);
-	await navigate();
-	check("a saved 'runout' (the old name) opens as 'Use first'", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	// Sorts that lost their button open as 'Use first': runout (oldest name), least and name (Nov 28 local build).
+	for (const old of ["runout", "least", "name"]) {
+		await evalJs(`localStorage.setItem("sort", "${old}")`);
+		await navigate();
+		check(`a saved '${old}' opens as 'Use first'`, JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	}
 	await sortBy("quota");
 	await evalJs(`(() => { const c = document.getElementById('hide-no-plan'); c.checked = true; c.dispatchEvent(new Event('change')); })()`);
 	await sleep(100);
