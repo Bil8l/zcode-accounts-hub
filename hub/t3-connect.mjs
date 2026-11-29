@@ -90,9 +90,11 @@ function writeSettings(mutate) {
  * Add (or re-enable) this app's provider for one account. ~/.zcode connects
  * like any other folder, with ZCODE_HOME set. Any other bridge on the same
  * account (T3 Code's built-in "ZCode") is turned off in the same write, so
- * one account never shows up as two providers.
+ * one account never shows up as two providers. `executable` is the node
+ * command T3 Code should start ("node" unless given; macOS apps started at
+ * login need an absolute path, see paths.mjs nodeCommand()).
  */
-export function connectAccount(account, { displayName, bridge, zcodeBin }) {
+export function connectAccount(account, { displayName, bridge, zcodeBin, executable }) {
 	const id = instanceIdFor(account.key);
 	writeSettings((json) => {
 		json.providerInstances ??= {};
@@ -105,7 +107,7 @@ export function connectAccount(account, { displayName, bridge, zcodeBin }) {
 				{ name: "ZCODE_BIN", value: zcodeBin, sensitive: false },
 				{ name: "ZCODE_HOME", value: account.tree, sensitive: false },
 			],
-			config: { source: "local", commandPath: "node", commandArgs: [bridge] },
+			config: { source: "local", commandPath: executable ?? "node", commandArgs: [bridge] },
 		};
 	});
 	return id;
@@ -127,7 +129,7 @@ export function autoStatus() {
 }
 
 /** Add (or refresh) the Auto provider. No ZCODE_HOME: the switcher sets it per chat. */
-export function connectAuto({ script, zcodeBin }) {
+export function connectAuto({ script, zcodeBin, executable }) {
 	writeSettings((json) => {
 		json.providerInstances ??= {};
 		json.providerInstances[AUTO_ID] = {
@@ -135,7 +137,7 @@ export function connectAuto({ script, zcodeBin }) {
 			displayName: AUTO_NAME,
 			enabled: true,
 			environment: [{ name: "ZCODE_BIN", value: zcodeBin, sensitive: false }],
-			config: { source: "local", commandPath: "node", commandArgs: [script] },
+			config: { source: "local", commandPath: executable ?? "node", commandArgs: [script] },
 		};
 	});
 	return AUTO_ID;

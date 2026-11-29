@@ -47,7 +47,7 @@ const problems = [];
 try {
 	server = spawn(process.execPath, [path.join(HUB, "accounts-app.mjs"), "--no-open"], { env: { ...process.env, ZCA_DEMO: "1", ZCA_PORT: String(APP_PORT) }, stdio: ["ignore", "pipe", "inherit"] });
 	await within(new Promise((resolve) => server.stdout.on("data", (d) => String(d).includes("ZCode Accounts on") && resolve())), 10_000, "demo server start");
-	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
+	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"].find(existsSync);
 	if (!edge) throw new Error("Microsoft Edge not found");
 	browser = spawn(edge, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", `--remote-debugging-port=${CDP_PORT}`, "--remote-allow-origins=*", `--user-data-dir=${mkdtempSync(path.join(tmpdir(), "zca-small-"))}`, "about:blank"], { stdio: "ignore" });
 
@@ -99,7 +99,7 @@ try {
 	console.error("check-small failed:", e.message);
 } finally {
 	try { ws?.close(); } catch {}
-	if (browser?.pid) await new Promise((r) => execFile("taskkill", ["/pid", String(browser.pid), "/T", "/F"], () => r()));
+	if (browser?.pid) await new Promise((r) => (process.platform === "win32" ? execFile("taskkill", ["/pid", String(browser.pid), "/T", "/F"], () => r()) : (browser.kill("SIGKILL"), r())));
 	try { server?.kill(); } catch {}
 }
 console.log(problems.length ? `\nProblems in ${problems.length} view(s): ${problems.join(", ")}` : `\nNo horizontal overflow at ${SIZES.map((s) => s.join("x")).join(", ")}.`);

@@ -15,12 +15,15 @@
  * Re-run after `npm update -g zcode-acp-server` (updates revert the patches).
  * Each patch aborts without touching its target if the anchor no longer matches.
  *
- * Usage: node patch-zcode-acp-server.mjs [path\to\zcode-acp-server\dist]
+ * Usage: node patch-zcode-acp-server.mjs [path/to/zcode-acp-server/dist]
  */
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { BRIDGE } from "./hub/paths.mjs";
 
-const distDir =
-	process.argv[2] ?? "C:\\Users\\Workstation\\AppData\\Roaming\\npm\\node_modules\\zcode-acp-server\\dist";
+// Default: the bridge install hub/paths.mjs finds (global npm on Windows and
+// macOS); an explicit argument still wins.
+const distDir = process.argv[2] ?? path.dirname(BRIDGE);
 
 function applyPatch({ name, target, marker, anchor, replacement, backupSuffix, effect }) {
 	if (!existsSync(target)) {

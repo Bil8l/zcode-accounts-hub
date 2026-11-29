@@ -6,7 +6,8 @@
  *
  * Run: node accounts-app.mjs            (opens the window)
  *      node accounts-app.mjs --no-open  (server only, for testing)
- *      node accounts-app.mjs --tray     (tray icon only, no window: Start with Windows)
+ *      node accounts-app.mjs --tray     (no window: the tray icon on Windows,
+ *                                        a background server on macOS)
  *
  * Env:  ZCA_PORT=<n>   listen on another port (default 47321)
  *       ZCA_DEMO=1     made-up accounts from demo-data.mjs; every button is
@@ -23,8 +24,9 @@
  * deleted. Usage history: ~/.zcode-accounts/usage-history.ndjson (one sample
  * per balance per refresh, every settings.refreshSec, window open or not).
  * The server binds 127.0.0.1 only and requires a per-run token on every API
- * call. With "keep running in the tray" (settings.mjs) it stays up with a tray
- * icon (tray.ps1) after the window closes; otherwise it exits ~1 min after.
+ * call. With "keep running in the tray" (settings.mjs) it stays up after the
+ * window closes (tray icon on Windows, background process on macOS); otherwise
+ * it exits ~1 min after.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -32,6 +34,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoState } from "./demo-data.mjs";
@@ -39,6 +42,7 @@ import { normalizeLabel, readLabel, readLabels, setLabel } from "./labels.mjs";
 import { removeTreeNoFollow } from "./safe-remove.mjs";
 import { autoStatus, connectAccount, connectAuto, disconnectAccount, disconnectAuto, t3Status } from "./t3-connect.mjs";
 import { ACCOUNTS_ROOT, BRIDGE, HISTORY_DAYS, HISTORY_FILE, MAIN_TREE, probe, probeAccounts, readHistory, ZCODE_BIN } from "./accounts.mjs";
+import { nodeCommand } from "./paths.mjs";
 import { clean as cleanSettings, DEFAULTS, readSettings, writeSettings } from "./settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -56,7 +60,9 @@ function logAction(text) {
 const KEYRING_HOOK = path.join(HERE, "..", "keyring-resolve.mjs");
 const SETUP = path.join(HERE, "setup-account.mjs");
 const IDLE_EXIT_MS = 90_000;
-// --tray: started by Windows at sign-in (Start with Windows): tray icon, no window.
+const MAC = process.platform === "darwin";
+// --tray: started at sign-in (Start with Windows / Start at login): the tray
+// icon on Windows, a windowless background server on macOS.
 const TRAY_START = process.argv.includes("--tray");
 const NO_OPEN = process.argv.includes("--no-open") || TRAY_START;
 let settings = DEMO ? { ...DEFAULTS } : readSettings();
@@ -298,7 +304,7 @@ function cleanupFolder(folder) {
 	} catch {}
 }
 
-/** Delete the Windows Credential Manager key of one sign-in (keyed by sha256 of its credentials.json path). */
+/** Delete the OS credential-store key of one sign-in (Credential Manager on Windows, Keychain on macOS; keyed by sha256 of its credentials.json path). */
 function deleteCredentialKey(credentials) {
 	try {
 		// The sign-in is encrypted with a key stored under sha256(<credentials path>).
@@ -310,7 +316,7 @@ function deleteCredentialKey(credentials) {
 	}
 }
 
-/** Delete an account folder plus its key in Windows Credential Manager. Never follows the shared-folder links. */
+/** Delete an account folder plus its credential-store key. Never follows the shared-folder links. */
 function removeAccountFiles(folder) {
 	const resolved = path.resolve(folder);
 	if (path.dirname(resolved) !== path.resolve(ACCOUNTS_ROOT)) throw new Error("refusing to remove a folder outside .zcode-accounts");
@@ -319,7 +325,9 @@ function removeAccountFiles(folder) {
 }
 
 function connectInfo() {
-	return { executable: "node", bridge: BRIDGE, zcodeBin: ZCODE_BIN };
+	// nodeCommand(): "node" on Windows; an absolute path on macOS, where apps
+	// started at login do not get the shell's PATH.
+	return { executable: nodeCommand(), bridge: BRIDGE, zcodeBin: ZCODE_BIN };
 }
 
 /* ---------- ZCode · Auto (auto-bridge.mjs picks the account per chat) ---------- */
@@ -389,7 +397,9 @@ async function removeAccount(key) {
 	cache = null;
 }
 
-/* Default browser, read once from the https handler Windows has on file. */
+/* Default browser, read once from what the OS records (the Windows registry's
+   https handler, macOS LaunchServices); a known installed browser stands in
+   when the default is a picker or something unknown. */
 const BROWSERS = {
 	"chrome.exe": { name: "Chrome", flag: "--incognito", privateName: "Chrome incognito" },
 	"msedge.exe": { name: "Edge", flag: "--inprivate", privateName: "Edge InPrivate" },
@@ -408,6 +418,34 @@ const INSTALLED = [
 	"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
 	"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 ];
+// macOS apps and their private-window flag, in the order used when the default
+// handler is not one of them (Safari, or an unknown bundle id).
+const MAC_APPS = [
+	{ bundle: "com.google.chrome", app: "Google Chrome", name: "Chrome", flag: "--incognito", privateName: "Chrome incognito" },
+	{ bundle: "com.microsoft.edgemac", app: "Microsoft Edge", name: "Edge", flag: "--inprivate", privateName: "Edge InPrivate" },
+	{ bundle: "com.brave.browser", app: "Brave Browser", name: "Brave", flag: "--incognito", privateName: "a Brave private window" },
+	{ bundle: "org.mozilla.firefox", app: "Firefox", name: "Firefox", flag: "-private-window", privateName: "a Firefox private window" },
+	{ bundle: "com.operasoftware.opera", app: "Opera", name: "Opera", flag: "--private", privateName: "an Opera private window" },
+	{ bundle: "com.vivaldi.vivaldi", app: "Vivaldi", name: "Vivaldi", flag: "--incognito", privateName: "a Vivaldi private window" },
+];
+function macAppPath(b) {
+	for (const dir of ["/Applications", path.join(os.homedir(), "Applications")]) {
+		const p = path.join(dir, `${b.app}.app`);
+		if (existsSync(p)) return p;
+	}
+	return null;
+}
+/** The bundle id macOS launches for https links, best effort from LaunchServices. */
+function macDefaultBundle() {
+	try {
+		const out = execFileSync("defaults", ["read", "com.apple.LaunchServices/com.apple.launchservices.secure", "LSHandlers"], { encoding: "utf8", timeout: 5000 });
+		for (const block of out.matchAll(/\{[^{}]*LSHandlerURLScheme = https[^{}]*\}/g)) {
+			const hit = block[0].match(/LSHandlerRole(?:All|Viewer) = "([^"]+)"/);
+			if (hit) return hit[1].toLowerCase();
+		}
+	} catch {}
+	return null;
+}
 let browserInfo = null; // { name, privateName, exe, flag }
 // Started at load; the login routes await it so the button labels never depend on timing.
 const browserReady = DEMO ? Promise.resolve() : detectBrowser().then((b) => (browserInfo = b), () => {});
@@ -423,6 +461,13 @@ function regValue(key, name) {
 }
 
 async function detectBrowser() {
+	if (MAC) {
+		const bundle = macDefaultBundle();
+		const picked = (bundle && MAC_APPS.find((a) => a.bundle === bundle)) || MAC_APPS.find((a) => macAppPath(a));
+		if (!picked) return { name: "your browser", privateName: null, exe: null, flag: null };
+		const exe = macAppPath(picked);
+		return { name: picked.name, privateName: exe ? picked.privateName : null, exe, flag: picked.flag };
+	}
 	const progId = await regValue("HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "ProgId");
 	const command = progId ? await regValue(`HKCR\\${progId}\\shell\\open\\command`) : null;
 	const exe = command?.match(/^"([^"]+)"|^(\S+)/)?.slice(1).find(Boolean) ?? null;
@@ -448,11 +493,13 @@ function openInBrowser(mode) {
 	};
 	if (mode === "private") {
 		if (!b.exe || !b.privateName) throw new Error("No private window available. Copy the link instead.");
-		launch(b.exe, [b.flag, login.url]);
+		if (MAC) launch("open", ["-n", "-a", b.exe, "--args", b.flag, login.url]);
+		else launch(b.exe, [b.flag, login.url]);
 		login.message = `Opened in ${b.privateName}. Sign in there with the account you want to add.`;
 	} else {
-		// The named browser directly; rundll32 (the Windows default handler) only when none was found.
-		if (b.exe) launch(b.exe, [login.url]);
+		// The named browser directly; the OS default handler only when none was found.
+		if (MAC) launch("open", b.exe ? ["-a", b.exe, login.url] : [login.url]);
+		else if (b.exe) launch(b.exe, [login.url]);
 		else launch("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", login.url]);
 		login.message = `Opened in ${b.name}. Sign in there with the account you want to add. If ${b.name} is already signed in to another Z.AI account, use ${b.privateName ? `Open in ${b.privateName.replace(/^an? /, "")}` : "a private window"} instead.`;
 	}
@@ -573,7 +620,7 @@ const server = http.createServer(async (req, res) => {
 	if (url.pathname === "/") {
 		lastPing = Date.now();
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-		return res.end(readFileSync(path.join(HERE, "accounts-app.html"), "utf8").replace("__TOKEN__", TOKEN));
+		return res.end(readFileSync(path.join(HERE, "accounts-app.html"), "utf8").replace("__TOKEN__", TOKEN).replace("__PLATFORM__", process.platform));
 	}
 	if (url.pathname.startsWith("/static/")) {
 		let rel = "";
@@ -689,15 +736,20 @@ function sweepAbandonedSignIns() {
 	}
 }
 
-/* ---------------- tray icon (settings.closeToTray, or --tray) ---------------- */
+/* ---------------- tray icon (Windows) / keep running (macOS): settings.closeToTray, or --tray ---------------- */
 let tray = null;
-// --tray (Start with Windows) shows the icon until a window first opens; after
-// that "When I close the window" decides, like any other start. --no-open
+// macOS has no tray icon helper: "Keep running" only keeps the server up after
+// the window closes, and the launcher or login item brings the window back.
+const MAC_KEEPALIVE = { keepalive: true };
+// --tray (start at sign-in) shows the icon until a window first opens on
+// Windows, and keeps the server up from the start on macOS; after a window
+// opens, "When I close the window" decides, like any other start. --no-open
 // (tests, scripts) and demo mode never show one unless --tray asks.
 let windowOpened = false;
 const trayWanted = () => (TRAY_START && !windowOpened) || (settings.closeToTray && (TRAY_START || (!NO_OPEN && !DEMO)));
-/** Start or stop the tray helper (tray.ps1) to match the settings. It reports "open" / "quit" on stdout. */
+/** Start or stop the tray helper (tray.ps1, Windows) to match the settings. It reports "open" / "quit" on stdout. */
 function syncTray() {
+	if (MAC) return void (tray = trayWanted() ? MAC_KEEPALIVE : null);
 	if (trayWanted() && !tray) {
 		// stdin is a pipe the icon watches: closing it (stopTray, or this process dying) makes the icon hide itself and exit.
 		const child = spawn("powershell.exe", ["-STA", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "tray.ps1"), "-ParentPid", String(process.pid), "-Icon", path.join(STATIC_DIR, "icon.ico")], {
@@ -737,21 +789,75 @@ function syncTray() {
 function stopTray() {
 	const t = tray;
 	tray = null;
-	try { t?.stdin.end(); } catch {}
+	try { t?.stdin?.end?.(); } catch {}
 }
 
-/* ---------------- start with Windows (HKCU Run key) ---------------- */
-// ZCA_RUN_KEY points the tests at a scratch key; never set it in normal use.
+/* ---------------- start with Windows (HKCU Run key) / start at login (macOS LaunchAgent) ---------------- */
+// ZCA_RUN_KEY and ZCA_LAUNCH_PLIST point the tests at scratch locations; never set them in normal use.
 const RUN_KEY = process.env.ZCA_RUN_KEY || "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME = "ZCode Accounts";
+const LAUNCH_PLIST = process.env.ZCA_LAUNCH_PLIST || path.join(os.homedir(), "Library", "LaunchAgents", "com.zcode.accounts-hub.plist");
+const LAUNCH_LABEL = "com.zcode.accounts-hub";
+const START_NAME = MAC ? "Start at login" : "Start with Windows";
+const xmlEsc = (s) => s.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]);
+
 /** Write (on) or remove (off) the Run value. It points at this copy of the app, so it is rewritten at every start while on. */
 function setStartWithWindows(on) {
+	if (MAC) return setLaunchAgent(on);
 	return new Promise((resolve, reject) => {
 		const command = `"${path.join(process.env.WINDIR ?? "C:\\Windows", "System32", "wscript.exe")}" "${path.join(HERE, "ZCode Accounts.vbs")}" --tray`;
 		const args = on ? ["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", command, "/f"] : ["delete", RUN_KEY, "/v", RUN_NAME, "/f"];
 		execFile("reg.exe", args, { windowsHide: true, timeout: 5000 }, (err, _out, errText) => {
 			// Deleting a value that isn't there is fine.
-			if (err && on) return reject(new Error("Couldn't turn on Start with Windows: " + String(errText || err.message).trim()));
+			if (err && on) return reject(new Error(`Couldn't turn on ${START_NAME}: ` + String(errText || err.message).trim()));
+			resolve();
+		});
+	});
+}
+
+/**
+ * macOS login item: a LaunchAgent that runs this copy of the app with --tray
+ * (background server, no window) at sign-in. Written and loaded here, removed
+ * and unloaded when turned off, so no installer step is needed.
+ */
+function setLaunchAgent(on) {
+	return new Promise((resolve, reject) => {
+		if (!on) {
+			// Unloading first keeps a rewritten plist from loading twice.
+			execFile("launchctl", ["unload", LAUNCH_PLIST], { timeout: 5000 }, () => {
+				try { unlinkSync(LAUNCH_PLIST); } catch {}
+				resolve();
+			});
+			return;
+		}
+		const plist = [
+			'<?xml version="1.0" encoding="UTF-8"?>',
+			'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+			'<plist version="1.0">',
+			"<dict>",
+			`\t<key>Label</key><string>${LAUNCH_LABEL}</string>`,
+			"\t<key>ProgramArguments</key>",
+			"\t<array>",
+			`\t\t<string>${xmlEsc(nodeCommand())}</string>`,
+			`\t\t<string>${xmlEsc(path.join(HERE, "accounts-app.mjs"))}</string>`,
+			"\t\t<string>--tray</string>",
+			"\t</array>",
+			`\t<key>WorkingDirectory</key><string>${xmlEsc(HERE)}</string>`,
+			"\t<key>RunAtLoad</key><true/>",
+			`\t<key>StandardOutPath</key><string>${xmlEsc(path.join(ACCOUNTS_ROOT, "launch.log"))}</string>`,
+			`\t<key>StandardErrorPath</key><string>${xmlEsc(path.join(ACCOUNTS_ROOT, "launch.log"))}</string>`,
+			"</dict>",
+			"</plist>",
+			"",
+		].join("\n");
+		try {
+			mkdirSync(path.dirname(LAUNCH_PLIST), { recursive: true });
+			writeFileSync(LAUNCH_PLIST, plist, "utf8");
+		} catch (e) {
+			return reject(new Error(`Couldn't turn on ${START_NAME}: ` + String(e?.message ?? e)));
+		}
+		execFile("launchctl", ["load", LAUNCH_PLIST], { timeout: 5000 }, (err, _out, errText) => {
+			if (err) return reject(new Error(`Couldn't turn on ${START_NAME}: ` + String(errText || err.message).trim()));
 			resolve();
 		});
 	});
@@ -768,7 +874,7 @@ async function applySettings(change) {
 	const prev = settings;
 	const next = { ...settings, ...cleanSettings(change) };
 	if (DEMO) return (settings = next);
-	// Windows first: if the Run value can't be written, nothing is saved and the checkbox stays as it was.
+	// The login item first: if it can't be written, nothing is saved and the checkbox stays as it was.
 	if (next.startWithWindows !== prev.startWithWindows) await setStartWithWindows(next.startWithWindows);
 	settings = writeSettings(change);
 	if (settings.refreshSec !== prev.refreshSec) scheduleRefresh();
@@ -788,6 +894,17 @@ function openWindow() {
 	}
 	const edge = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(existsSync);
 	const target = `http://127.0.0.1:${PORT}/`;
+	if (MAC) {
+		// A Chromium app window when one is installed, the default browser otherwise.
+		const app = ["/Applications/Google Chrome.app", "/Applications/Microsoft Edge.app", "/Applications/Brave Browser.app", "/Applications/Vivaldi.app"].find(existsSync);
+		if (app) {
+			const profile = path.join(HERE, "window-profile");
+			spawn("open", ["-n", "-a", app, "--args", `--app=${target}`, "--window-size=480,820", `--user-data-dir=${profile}`, "--no-first-run"], { detached: true, stdio: "ignore" }).unref();
+		} else {
+			spawn("open", [target], { detached: true, stdio: "ignore" }).unref();
+		}
+		return;
+	}
 	if (edge) {
 		const profile = path.join(HERE, "window-profile");
 		spawn(edge, [`--app=${target}`, "--window-size=480,820", `--user-data-dir=${profile}`, "--no-first-run"], { detached: true, stdio: "ignore" }).unref();
