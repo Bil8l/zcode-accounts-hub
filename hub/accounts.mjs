@@ -17,8 +17,10 @@ import { lastUsed } from "./usage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const HOME = os.homedir();
-export const MAIN_TREE = path.join(HOME, ".zcode");
-export const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
+// ZCA_MAIN_TREE / ZCA_ACCOUNTS_ROOT point tests at throwaway roots, so a test
+// run never touches the real accounts.
+export const MAIN_TREE = process.env.ZCA_MAIN_TREE || path.join(HOME, ".zcode");
+export const ACCOUNTS_ROOT = process.env.ZCA_ACCOUNTS_ROOT || path.join(HOME, ".zcode-accounts");
 export const HISTORY_FILE = path.join(ACCOUNTS_ROOT, "usage-history.ndjson");
 export const HISTORY_DAYS = 8;
 // Where the bridge and the ZCode CLI live on this computer (Windows or macOS): paths.mjs.
