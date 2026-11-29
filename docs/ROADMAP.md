@@ -3,12 +3,16 @@
 Candidate features, roughly in order of interest. Everything ships through
 the same loop (setup in CONTRIBUTING.md):
 
-> PR → CI (Windows, macOS, Linux · Node 20) → merge into `main` → build
-> locally with `node hub/tools/build-installers.mjs --release`: the app zip
+> PR → CI (Windows, macOS, Linux · Node 20, plus the macOS bundle job) →
+> merge into `main` → build locally with
+> `node hub/tools/build-installers.mjs --release`: the app zip
 > (`zcode-accounts-<semver>.zip`), `SHA256SUMS.txt`, the Windows setup exe
-> (`ZCode-Accounts-Setup-<semver>.exe`) and the macOS app bundle
-> (`ZCode-Accounts-<semver>-macOS.tar.gz`) are built, verified and published
-> as the GitHub Release `v<semver>` → the app's auto-update picks the zip up.
+> (`ZCode-Accounts-Setup-<semver>.exe`) and the macOS app bundles, one
+> Finder-native drag-and-drop zip per architecture with the embedded Node
+> runtime (`ZCode-Accounts-<semver>-macOS-arm64.zip`,
+> `ZCode-Accounts-<semver>-macOS-x64.zip`) are built, verified and published
+> as the GitHub Release `v<semver>` → the app's auto-update picks the zip up
+> and swaps it inside the installed app, bundle or not.
 
 ## Candidates
 

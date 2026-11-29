@@ -108,6 +108,10 @@ try {
 	const realSumsText = `${createHash("sha256").update(zip16Bytes).digest("hex")}  zcode-accounts-1.6.0.zip\n${createHash("sha256").update(macBytes).digest("hex")}  ZCode-Accounts-1.6.0-macOS.tar.gz\n${createHash("sha256").update(exeBytes).digest("hex")}  ZCode-Accounts-Setup-1.6.0.exe\n`;
 
 	const server = http.createServer((req, res) => {
+		// A connection reset mid-response (CI load, a client that stops reading)
+		// is a race this test must ride out, not die on: swallow it server-side.
+		req.on("error", () => {});
+		res.on("error", () => {});
 		const p = new URL(req.url, "http://x").pathname;
 		const json = (obj) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
 		const bytes = (buf, type) => { res.writeHead(200, { "content-type": type }); res.end(buf); };
@@ -125,6 +129,9 @@ try {
 		res.writeHead(404);
 		res.end("{}");
 	});
+	// and on the sockets themselves: a reset between requests must not crash
+	// the test process either
+	server.on("clientError", (err, socket) => { try { socket.destroy(); } catch {} });
 	await new Promise((r) => server.listen(0, "127.0.0.1", r));
 	server.unref(); // the test process must end when the checks are done, not when this server feels like it
 	const port = server.address().port;
@@ -132,6 +139,7 @@ try {
 
 	// a dead port, for the "unreachable API" case
 	const deadServer = http.createServer(() => {});
+	deadServer.on("clientError", (err, socket) => { try { socket.destroy(); } catch {} });
 	await new Promise((r) => deadServer.listen(0, "127.0.0.1", r));
 	const deadUrl = `http://127.0.0.1:${deadServer.address().port}/release.json`;
 	await new Promise((r) => deadServer.close(r));

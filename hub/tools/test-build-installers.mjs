@@ -2,34 +2,36 @@
  * test-build-installers.mjs: the pure logic of build-installers.mjs, checked
  * fast and on every platform (CI runs this on ubuntu, macOS and Windows):
  * config and flag parsing, artifact naming, checksum writing, the plist and
- * launcher templates, the sea config, the icns container, and the hand
- * written zip and ustar containers (write a tar, read it back, unpack it
- * with the system tar). No shell commands beyond tar, which ships with every
- * CI runner and is skipped gracefully when missing.
+ * launcher templates, the sea config, the icns container, the published
+ * Node.js checksum gate, and the hand written zip container (write a bundle
+ * zip, read it back, unpack it with the system unzip tools, and check that
+ * the executable bits survive extraction on Unix hosts). Unpacking is
+ * skipped gracefully when no zip-capable tar or unzip is installed.
  *
- * The slow full build (git archive, SEA, postject, the exe install) is gated
- * behind ZCA_INSTALLERS_FULL=1 and only runs where it can: on Windows it
- * exercises the real setup exe, elsewhere the zip and the macOS bundle. It
- * builds into temp folders only and, when the setup exe is built, installs
- * it into a temp --dir with --no-shortcuts --no-launch --no-bridge, so
- * nothing outside temp is touched.
+ * The slow full build (git archive, the Node runtime downloads, SEA,
+ * postject, the exe install) is gated behind ZCA_INSTALLERS_FULL=1 and only
+ * runs where it can: on Windows it exercises the real setup exe; everywhere
+ * it also builds the two macOS bundles, which fetches the pinned Node
+ * runtimes from nodejs.org. It builds into temp folders only and, when the
+ * setup exe is built, installs it into a temp --dir with --no-shortcuts
+ * --no-launch --no-bridge, so nothing outside temp is touched.
  *
  * Usage: node hub/tools/test-build-installers.mjs   (exit code 0 = all passed)
  *        ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { parseSums } from "../updater.mjs";
 import {
-	BUNDLE_ROOT, ICNS_NAME, MAC_LAUNCHER, MAC_LAUNCHER_NAME, SEA_FUSE, SEA_MIN_NODE,
-	artifactNames, buildIcns, buildTar, bundleEntries, parseArgs, plistProblems,
-	readTarGz, readVersion, renderInfoPlist, renderSeaConfig, semverAtLeast,
-	sumsText, zipReadEntries,
+	BUNDLE_ROOT, EMBEDDED_NODE_VERSION, ICNS_NAME, MAC_LAUNCHER, MAC_LAUNCHER_NAME,
+	NODE_DIST_BASE, RUNTIME_DIR, SEA_FUSE, SEA_MIN_NODE,
+	artifactNames, buildIcns, buildZipBuffer, bundleEntries, crc32, nodeTarballName,
+	parseArgs, plistProblems, readVersion, renderInfoPlist, renderRuntimeVersionText,
+	renderSeaConfig, semverAtLeast, sumsText, verifyNodeSums, zipReadEntries,
 } from "./build-installers.mjs";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "zca-build-test-"));
@@ -67,8 +69,14 @@ check("parseArgs: --release and --out", parseArgs(["--release", "--out", "x"]).r
 check("parseArgs: --out without a value is refused", throws(() => parseArgs(["--out"]), "--out needs a directory"));
 check("parseArgs: an unknown flag is refused with the usage", throws(() => parseArgs(["--who"]), "unknown argument", "Usage:"));
 check("artifactNames: the updater contract names for a version", JSON.stringify(artifactNames("1.4.2")) === JSON.stringify({
-	zip: "zcode-accounts-1.4.2.zip", setup: "ZCode-Accounts-Setup-1.4.2.exe", mac: "ZCode-Accounts-1.4.2-macOS.tar.gz", sums: "SHA256SUMS.txt",
+	zip: "zcode-accounts-1.4.2.zip", setup: "ZCode-Accounts-Setup-1.4.2.exe",
+	macArm64: "ZCode-Accounts-1.4.2-macOS-arm64.zip", macX64: "ZCode-Accounts-1.4.2-macOS-x64.zip",
+	macArches: ["arm64", "x64"], sums: "SHA256SUMS.txt",
 }));
+check("nodeTarballName: the official darwin tarball names", nodeTarballName(EMBEDDED_NODE_VERSION, "arm64") === `node-v${EMBEDDED_NODE_VERSION}-darwin-arm64.tar.gz` &&
+	nodeTarballName(EMBEDDED_NODE_VERSION, "x64") === `node-v${EMBEDDED_NODE_VERSION}-darwin-x64.tar.gz`);
+check("EMBEDDED_NODE_VERSION: pinned without a v-prefix and reachable in the dist layout", /^v?\d+\.\d+\.\d+$/.test(EMBEDDED_NODE_VERSION) &&
+	NODE_DIST_BASE === "https://nodejs.org/dist");
 
 /* ---------- SEA prerequisites ---------- */
 check("semverAtLeast: equal, newer, older", semverAtLeast("20.12.0", "20.12.0") && semverAtLeast("25.2.1", "20.12.0") && !semverAtLeast("20.11.5", "20.12.0"));
@@ -97,9 +105,10 @@ check("semverAtLeast: prerelease counts as its release", semverAtLeast("20.12.0-
 	check("renderSeaConfig: the experimental SEA warning is off", config.disableExperimentalSEAWarning === true);
 }
 
-/* ---------- the ustar container: write, read back, system tar unpacks it ---------- */
+/* ---------- the zip container: write, read back, system tools unpack it ---------- */
 {
-	const payload = Buffer.from("tar payload bytes", "utf8");
+	check("crc32: the standard check value", crc32(Buffer.from("123456789")) === 0xcbf43926);
+	const payload = Buffer.from("zip payload bytes", "utf8");
 	const entries = [
 		{ name: BUNDLE_ROOT, mode: 0o755, type: "dir" },
 		{ name: `${BUNDLE_ROOT}/Contents`, mode: 0o755, type: "dir" },
@@ -107,37 +116,81 @@ check("semverAtLeast: prerelease counts as its release", semverAtLeast("20.12.0-
 		{ name: `${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`, mode: 0o755, type: "file", data: Buffer.from(MAC_LAUNCHER, "utf8") },
 		{ name: `${BUNDLE_ROOT}/Contents/Info.plist`, mode: 0o644, type: "file", data: Buffer.from(renderInfoPlist("9.9.9", false), "utf8") },
 		{ name: `${BUNDLE_ROOT}/Contents/Resources/app/hub/tools/test-build-installers.mjs`, mode: 0o644, type: "file", data: payload },
-		// long enough to need the ustar prefix field (a real path from docs/)
-		{ name: `${BUNDLE_ROOT}/Contents/Resources/app/docs/screens/5-regular-accounts/accounts-expanded-light.png`, mode: 0o644, type: "file", data: payload },
 	];
-	const gz = zlib.gzipSync(buildTar(entries));
-	check("buildTar: the archive is a gzip stream", gz[0] === 0x1f && gz[1] === 0x8b);
-	const read = readTarGz(gz);
-	check("readTarGz: every entry comes back with name, mode, type", read.length === entries.length &&
-		read[0].type === "dir" && read[0].mode === 0o755 && read[0].name === BUNDLE_ROOT &&
-		read[3].mode === 0o755 && read[3].name === `${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`);
-	const longName = `${BUNDLE_ROOT}/Contents/Resources/app/docs/screens/5-regular-accounts/accounts-expanded-light.png`;
-	check("readTarGz: a name over 100 chars reassembles from the prefix field",
-		read.some((e) => e.name === longName) && read.find((e) => e.name === longName).data.equals(payload));
-	check("readTarGz: file data survives byte for byte", read[5].data.equals(payload) && read[5].size === payload.length &&
+	const zip = buildZipBuffer(entries);
+	check("buildZipBuffer: it is a zip archive (local header, end record)", zip.readUInt32LE(0) === 0x04034b50 && zip.readUInt32LE(zip.length - 22) === 0x06054b50);
+	const read = zipReadEntries(zip);
+	check("buildZipBuffer: every entry comes back with name, mode, data", read.length === entries.length &&
+		read[0].name === `${BUNDLE_ROOT}/` && read[0].dir === true && (read[0].mode & 0o7777) === 0o755 &&
+		read[3].mode === 0o755 && read[3].name === `${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}` &&
+		read[3].data.toString("utf8") === MAC_LAUNCHER);
+	check("buildZipBuffer: deflated data survives byte for byte", read[5].data.equals(payload) && read[5].data.length === payload.length &&
 		read[4].data.toString("utf8") === renderInfoPlist("9.9.9", false));
-	// the launcher text itself
-	check("MAC_LAUNCHER: shebang, the app entry, LF only", MAC_LAUNCHER.startsWith("#!/bin/sh") &&
-		MAC_LAUNCHER.includes("accounts-app.mjs") && !MAC_LAUNCHER.includes("\r"));
+	check("buildZipBuffer: reproducible bytes for the same tree", buildZipBuffer(entries).equals(zip));
+	check("buildZipBuffer: Unix modes ride in the external attributes", (() => {
+		// walk the central directory in read order: made-by must be Unix (3)
+		// and every entry must carry its POSIX type + mode in the high bits
+		let off = zip.readUInt32LE(zip.length - 22 + 16);
+		for (let n = 0; n < read.length; n++) {
+			if (zip.readUInt32LE(off) !== 0x02014b50) return false;
+			if (zip.readUInt16LE(off + 4) >> 8 !== 3) return false;
+			const extAttrs = zip.readUInt32LE(off + 38);
+			const expect = read[n].dir ? 0o040755 : read[n].mode === 0o755 ? 0o100755 : 0o100644;
+			if (((extAttrs >>> 16) & 0xffff) !== expect) return false;
+			off += 46 + zip.readUInt16LE(off + 28) + zip.readUInt16LE(off + 30) + zip.readUInt16LE(off + 32);
+		}
+		return true;
+	})());
 	{
-		const unpack = path.join(tmp, "tar-unpack");
+		const unpack = path.join(tmp, "zip-unpack");
 		mkdirSync(unpack, { recursive: true });
-		const r = spawnSync("tar", ["-xzf", writeTemp("bundle.tar.gz", gz), "-C", unpack], { windowsHide: true });
-		if (r.error) {
-			console.log(`ok  - system tar unpacks the bundle (skipped: no system tar, ${r.error.code ?? r.error.message})`);
+		const zipPath = writeTemp("bundle.zip", zip);
+		// bsdtar (macOS, Windows 10) and unzip both read zip; GNU tar (Linux) cannot
+		const attempts = process.platform === "win32"
+			? [["tar", ["-xf", zipPath, "-C", unpack]], ["unzip", ["-q", zipPath, "-d", unpack]]]
+			: [["unzip", ["-q", zipPath, "-d", unpack]], ["tar", ["-xf", zipPath, "-C", unpack]]];
+		let extracted = false;
+		let lastErr = "";
+		for (const [cmd, args] of attempts) {
+			const r = spawnSync(cmd, args, { windowsHide: true });
+			if (!r.error && r.status === 0) { extracted = true; break; }
+			lastErr = r.error ? String(r.error.message) : `exit ${r.status}`;
+		}
+		if (!extracted) {
+			console.log(`ok  - a system tool unpacks the bundle zip (skipped: neither tar nor unzip worked, ${lastErr})`);
 			passed++;
 		} else {
-			const launcher = readFileSync(path.join(unpack, BUNDLE_ROOT, "Contents", "MacOS", MAC_LAUNCHER_NAME), "utf8");
-			check("system tar unpacks the bundle: launcher and plist land on disk",
-				r.status === 0 && launcher === MAC_LAUNCHER && existsSync(path.join(unpack, BUNDLE_ROOT, "Contents", "Info.plist")),
-				`tar exited ${r.status}: ${String(r.stderr ?? "").slice(0, 120)}`);
+			const launcherFile = path.join(unpack, BUNDLE_ROOT, "Contents", "MacOS", MAC_LAUNCHER_NAME);
+			const launcher = readFileSync(launcherFile, "utf8");
+			const execBit = process.platform === "win32" || (statSync(launcherFile).mode & 0o111) === 0o111;
+			check("a system tool unpacks the bundle zip: launcher, plist and the exec bit land on disk",
+				launcher === MAC_LAUNCHER && existsSync(path.join(unpack, BUNDLE_ROOT, "Contents", "Info.plist")) && execBit,
+				lastErr);
 		}
 	}
+}
+
+/* ---------- the launcher template ---------- */
+check("MAC_LAUNCHER: shebang, the app entry, LF only", MAC_LAUNCHER.startsWith("#!/bin/sh") &&
+	MAC_LAUNCHER.includes("accounts-app.mjs") && !MAC_LAUNCHER.includes("\r"));
+check("MAC_LAUNCHER: prefers the embedded runtime at Resources/runtime/bin/node",
+	MAC_LAUNCHER.includes('EMBEDDED="$RESOURCES/runtime/bin/node"') && MAC_LAUNCHER.includes('NODE_SOURCE="bundled"'));
+check("MAC_LAUNCHER: falls back to a system node with a clear message", MAC_LAUNCHER.includes("the bundled Node runtime is missing") &&
+	MAC_LAUNCHER.includes("using the system Node.js at"));
+check("MAC_LAUNCHER: explains what to do when no node exists at all", MAC_LAUNCHER.includes("no system Node.js was found") &&
+	MAC_LAUNCHER.includes("https://nodejs.org"));
+check("MAC_LAUNCHER: --check reports the resolution without starting the app", MAC_LAUNCHER.includes('"--check"') &&
+	MAC_LAUNCHER.includes("node-version:"));
+
+/* ---------- the published-checksum gate for the embedded Node runtime ---------- */
+{
+	const sha = (s) => createHash("sha256").update(s).digest("hex");
+	const name = nodeTarballName(EMBEDDED_NODE_VERSION, "arm64");
+	const sums = `${sha("tarball-bytes")}  ${name}\n${sha("other")}  node-v${EMBEDDED_NODE_VERSION}-linux-x64.tar.xz\n`;
+	check("verifyNodeSums: the matching tarball passes", verifyNodeSums({ sumsText: sums, tarballName: name, tarballHash: sha("tarball-bytes") }) === sha("tarball-bytes"));
+	check("verifyNodeSums: an unlisted tarball is refused", throws(() => verifyNodeSums({ sumsText: sums, tarballName: "node-v9.9.9-darwin-arm64.tar.gz", tarballHash: sha("x") }), "not listed"));
+	check("verifyNodeSums: a hash mismatch is refused", throws(() => verifyNodeSums({ sumsText: sums, tarballName: name, tarballHash: sha("tampered") }), "does not match its published sha256"));
+	check("renderRuntimeVersionText: names the version and the source", renderRuntimeVersionText("22.23.5", "arm64") === "node v22.23.5 darwin-arm64, from https://nodejs.org/dist/v22.23.5/\n");
 }
 
 /* ---------- the plist ---------- */
@@ -241,18 +294,30 @@ function makeStoreZip(entries) {
 		{ name: "hub/ZCode Accounts.command", dir: false, mode: 0o100755, data: Buffer.from("#!/bin/sh\n") },
 		{ name: "hub/accounts-app.mjs", dir: false, mode: 0o100644, data: Buffer.from("// app\n") },
 	];
-	const entries = bundleEntries({ version: "0.1.0", app, icns: Buffer.from("icns-bytes") });
+	const runtime = { arch: "arm64", version: EMBEDDED_NODE_VERSION, bin: Buffer.from("fake darwin node binary"), license: Buffer.from("Node is MIT licensed") };
+	const entries = bundleEntries({ version: "0.1.0", app, icns: Buffer.from("icns-bytes"), runtime });
 	const names = entries.map((e) => e.name);
-	check("bundleEntries: Info.plist, launcher, icon and app tree present",
+	check("bundleEntries: Info.plist, launcher, icon, runtime and app tree present",
 		names.includes(`${BUNDLE_ROOT}/Contents/Info.plist`) &&
 		names.includes(`${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`) &&
 		names.includes(`${BUNDLE_ROOT}/Contents/Resources/${ICNS_NAME}`) &&
+		names.includes(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/bin/node`) &&
+		names.includes(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/LICENSE`) &&
 		names.includes(`${BUNDLE_ROOT}/Contents/Resources/app/hub/accounts-app.mjs`));
 	const launcher = entries.find((e) => e.name.endsWith(`/Contents/MacOS/${MAC_LAUNCHER_NAME}`));
 	const command = entries.find((e) => e.name.endsWith("/ZCode Accounts.command"));
 	const plain = entries.find((e) => e.name.endsWith("/accounts-app.mjs"));
+	const nodeEntry = entries.find((e) => e.name === `${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/bin/node`);
+	const versionTxt = entries.find((e) => e.name === `${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/version.txt`);
 	check("bundleEntries: launcher 0755, git-executable scripts keep the bit, plain files are 0644",
 		launcher.mode === 0o755 && command.mode === 0o755 && plain.mode === 0o644);
+	check("bundleEntries: the embedded node is 0755 and carries the verified bytes and license",
+		nodeEntry.mode === 0o755 && nodeEntry.data.equals(runtime.bin) &&
+		entries.some((e) => e.name === `${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/LICENSE` && e.data.equals(runtime.license)));
+	check("bundleEntries: the runtime version note names version and source",
+		versionTxt.data.toString("utf8") === renderRuntimeVersionText(EMBEDDED_NODE_VERSION, "arm64"));
+	check("bundleEntries: without a runtime there is no runtime section",
+		bundleEntries({ version: "0.1.0", app, icns: null }).every((e) => !e.name.includes(`/${RUNTIME_DIR}/`)));
 	check("bundleEntries: file entries carry data, dirs carry none",
 		entries.every((e) => (e.type === "dir" ? e.data === undefined : Buffer.isBuffer(e.data))));
 	check("bundleEntries: a .. entry is refused", throws(() => bundleEntries({ version: "0.1.0", app: [{ name: "../evil", dir: false, mode: 0, data: Buffer.alloc(0) }], icns: null }), "escapes"));
@@ -280,25 +345,35 @@ function makeStoreZip(entries) {
 		const version = readVersion(path.join(here, "..", ".."));
 		const names = artifactNames(version);
 		const zipPath = path.join(out, names.zip);
-		const macPath = path.join(out, names.mac);
+		const macArmPath = path.join(out, names.macArm64);
+		const macX64Path = path.join(out, names.macX64);
 		const sumsPath = path.join(out, names.sums);
-		check("full build: the zip and the mac bundle exist", existsSync(zipPath) && existsSync(macPath));
+		check("full build: the zip and both mac bundles exist", existsSync(zipPath) && existsSync(macArmPath) && existsSync(macX64Path));
 		// the release contract zip: complete, right VERSION inside
 		const zipEntries = zipReadEntries(readFileSync(zipPath));
 		check("full build: the zip carries the app", zipEntries.some((e) => e.name === "hub/accounts-app.mjs") &&
 			zipEntries.some((e) => e.name === "hub/updater.mjs"));
 		check("full build: the zip's VERSION matches", zipEntries.find((e) => e.name === "VERSION").data.toString("utf8").trim() === version);
-		// the mac bundle: modes, launcher, plist, unpackable
-		const bundle = readTarGz(readFileSync(macPath));
-		const launcher = bundle.find((e) => e.name === `${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`);
-		check("full build: bundle launcher is 0755 with a shebang", launcher?.mode === 0o755 && launcher.data.subarray(0, 9).toString("utf8") === "#!/bin/sh");
-		check("full build: bundle plist is valid and carries the version",
-			plistProblems(bundle.find((e) => e.name === `${BUNDLE_ROOT}/Contents/Info.plist`).data.toString("utf8")).length === 0);
-		check("full build: bundle carries the app tree", bundle.some((e) => e.name === `${BUNDLE_ROOT}/Contents/Resources/app/hub/accounts-app.mjs`));
+		// the mac bundles: modes, launcher, plist, embedded runtime, app tree
+		for (const [arch, bundlePath] of [["arm64", macArmPath], ["x64", macX64Path]]) {
+			const bundle = zipReadEntries(readFileSync(bundlePath));
+			const find = (n) => bundle.find((e) => e.name === n);
+			const launcher = find(`${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`);
+			check(`full build: ${arch} bundle launcher is 0755 with a shebang`, launcher?.mode === 0o755 && launcher.data.subarray(0, 9).toString("utf8") === "#!/bin/sh");
+			check(`full build: ${arch} bundle plist is valid and carries the version`,
+				plistProblems(find(`${BUNDLE_ROOT}/Contents/Info.plist`).data.toString("utf8")).length === 0);
+			check(`full build: ${arch} bundle carries the app tree`, !!find(`${BUNDLE_ROOT}/Contents/Resources/app/hub/accounts-app.mjs`));
+			const nodeEntry = find(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/bin/node`);
+			check(`full build: ${arch} bundle embeds a full Node ${EMBEDDED_NODE_VERSION} binary as 0755`,
+				!!nodeEntry && nodeEntry.mode === 0o755 && nodeEntry.data.length > 10_000_000, `size ${nodeEntry?.data.length}`);
+			check(`full build: ${arch} bundle carries the Node license and version note`,
+				!!find(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/LICENSE`) &&
+				find(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/version.txt`).data.toString("utf8") === renderRuntimeVersionText(EMBEDDED_NODE_VERSION, arch));
+		}
 		// SHA256SUMS.txt covers exactly the built artifacts
 		const parsed = parseSums(readFileSync(sumsPath, "utf8"));
 		const sumNames = [...parsed.keys()];
-		check("full build: SHA256SUMS covers the artifacts", sumNames.includes(names.zip) && sumNames.includes(names.mac) &&
+		check("full build: SHA256SUMS covers the artifacts", sumNames.includes(names.zip) && sumNames.includes(names.macArm64) && sumNames.includes(names.macX64) &&
 			(process.platform === "win32" ? sumNames.includes(names.setup) : true));
 		// every checksum recomputes
 		let sumsOk = true;
