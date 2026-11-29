@@ -5,6 +5,8 @@
  *
  * Run: node hub/tools/test-auto-pick.mjs   (exit 0 when all pass)
  */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pickAccount } from "../auto-pick.mjs";
@@ -72,9 +74,16 @@ check("fallback: a quota code is a quota stop", !!fallbackClassify(quotaErr));
 check("fallback: a quota code in brackets in the message counts", !!fallbackClassify({ code: -32603, message: "ZCode turn failed: [1310] limit" }));
 check("fallback: other errors are not", !fallbackClassify(otherErr) && !fallbackClassify({ code: -32601, message: "Method not found" }));
 
-const DIST = path.join(os.homedir(), "AppData", "Roaming", "npm", "node_modules", "zcode-acp-server", "dist");
+const npmGlobalRoot = () => {
+	try {
+		const root = execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["root", "-g"], { encoding: "utf8", windowsHide: true }).trim();
+		if (root && fs.existsSync(root)) return root;
+	} catch {}
+	return path.join(os.homedir(), "AppData", "Roaming", "npm", "node_modules");
+};
+const DIST = path.join(npmGlobalRoot(), "zcode-acp-server", "dist");
 const real = await loadQuotaClassifier(DIST);
-check("the installed bridge's classifier is used when present", real !== fallbackClassify, "fell back (bridge not installed?)");
+check("the installed bridge's classifier is used when present", real !== fallbackClassify || !fs.existsSync(DIST), "fell back (bridge not installed?)");
 check("installed classifier: a quota stop", !!real(quotaErr));
 check("installed classifier: not a quota stop", !real(otherErr));
 const missing = await loadQuotaClassifier(path.join(os.tmpdir(), "no-such-bridge"));
