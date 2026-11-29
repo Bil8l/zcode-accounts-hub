@@ -57,7 +57,8 @@ Re-render when you change the UI and attach the new screenshots to your PR.
 - Branch from `main`; name branches `feature/<short-name>` or
   `fix/<short-name>`.
 - Keep PRs focused. CI runs on every PR (Windows, macOS and Linux runners,
-  Node 20) and must pass before merge.
+  Node 20, plus a macos-latest job that builds and exercises the macOS
+  drag-and-drop bundle) and must pass before merge.
 - A maintainer (see CODEOWNERS) reviews and merges.
 
 ## Releases
@@ -70,8 +71,9 @@ node hub/tools/build-installers.mjs --release
 
 builds, verifies and publishes: `zcode-accounts-<semver>.zip` plus
 `SHA256SUMS.txt`, the Windows setup executable
-(`ZCode-Accounts-Setup-<semver>.exe`) and the macOS app bundle
-(`ZCode-Accounts-<semver>-macOS.tar.gz`), then creates the GitHub Release
+(`ZCode-Accounts-Setup-<semver>.exe`) and the macOS app bundles, one Finder
+zip per architecture (`ZCode-Accounts-<semver>-macOS-arm64.zip`,
+`ZCode-Accounts-<semver>-macOS-x64.zip`), then creates the GitHub Release
 `v<semver>` with auto-generated notes via `gh` (it must be signed in, and it
 refuses an existing `v<semver>` tag). Without `--release` the same command
 builds into `dist/` and stops there. The asset-name contract
@@ -85,9 +87,17 @@ Honest limits of the artifacts:
   build, builds on Windows, and runs without any Node on the machine it
   installs to. It is not code-signed: SmartScreen shows "More info, Run
   anyway" on the first double-click.
-- The macOS bundle builds on any host (the tar carries the launcher's
-  executable bit itself), but the app inside still needs Node.js on the Mac;
-  the launcher says so when it cannot find one.
+- The macOS bundles build on any host: the zip is written by hand with the
+  Unix modes in every entry, so Finder restores the executable bits on
+  extraction no matter which host built it. Each bundle embeds the official
+  Node.js runtime for its architecture (fetched from nodejs.org and verified
+  against that release's published `SHASUMS256.txt`, pinned in
+  `EMBEDDED_NODE_VERSION`), so the Mac needs no Node of its own. The apps
+  are not code-signed: the first open is right-click, Open. The launcher
+  inside prefers the embedded runtime and falls back to a system Node.js
+  with a clear message if the runtime is gone; `--check` on the launcher
+  prints what it resolved. Updates swap only the app tree inside the bundle,
+  so the launcher and the embedded runtime survive every in-app update.
 
 The script's fast logic (parsing, naming, checksums, containers) runs in CI
 on all three platforms through `hub/tools/test-build-installers.mjs`. The
@@ -97,6 +107,15 @@ slow full build and the scripted install run locally only:
 ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs
 ```
 
-It builds into temp folders and installs the setup exe into a temp `--dir`
-with `--no-shortcuts --no-launch --no-bridge`, so nothing outside temp is
-touched.
+It builds into temp folders (this includes downloading the pinned Node
+runtimes from nodejs.org; copies are cached under the system temp dir and
+re-verified against their checksums on reuse) and installs the setup exe
+into a temp `--dir` with `--no-shortcuts --no-launch --no-bridge`, so
+nothing outside temp is touched.
+
+The updater's path through the bundle layout is verified headlessly on every
+platform (`hub/tools/test-updater-bundle.mjs`: swap, backup, rollback,
+deferred swap, next launch), and the real bundle is exercised on macOS in
+the CI workflow's macos-latest bundle job
+(`hub/tools/test-macos-bundle.mjs`; run it locally on a Mac with
+`ZCA_MACOS_BUNDLE_FULL=1 node hub/tools/test-macos-bundle.mjs`).

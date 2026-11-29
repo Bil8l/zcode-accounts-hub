@@ -29,13 +29,17 @@ const HUB_TOOLS = path.join(
 //  - test-tray.mjs: Windows-only (PowerShell + WinForms + Win32 messages),
 //    also timing-sensitive: fixed 300 ms waits around clicks missed under
 //    PowerShell cold-start/output latency (1 failure in 3 local runs).
-// Run both locally (`node hub/tools/test-<name>.mjs`) when you touch the
-// motion UI or the tray. Remove an entry here to bring a test back to CI
-// once it is de-flaked.
+//  - test-macos-bundle.mjs: heavy and gated (ZCA_MACOS_BUNDLE_FULL=1): it
+//    builds the macOS bundles, which downloads the pinned Node runtimes.
+//    CI runs it explicitly in the macos-bundle job of ci.yml instead of in
+//    this glob.
+// Run the first two locally (`node hub/tools/test-<name>.mjs`) when you
+// touch the motion UI or the tray. Remove an entry here to bring a test
+// back to CI once it is de-flaked.
 const SKIP = {
-	win32: ["test-motion.mjs", "test-tray.mjs"],
-	darwin: ["test-motion.mjs", "test-tray.mjs"],
-	linux: ["test-motion.mjs", "test-tray.mjs"],
+	win32: ["test-motion.mjs", "test-tray.mjs", "test-macos-bundle.mjs"],
+	darwin: ["test-motion.mjs", "test-tray.mjs", "test-macos-bundle.mjs"],
+	linux: ["test-motion.mjs", "test-tray.mjs", "test-macos-bundle.mjs"],
 };
 
 const skipped = SKIP[process.platform] ?? [];

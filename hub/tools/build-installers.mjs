@@ -25,33 +25,50 @@
  *                                         on Windows only (macOS SEA builds
  *                                         need code signing); the other
  *                                         artifacts build anywhere.
- *   ZCode-Accounts-<semver>-macOS.tar.gz  the macOS app bundle
- *                                         (ZCode Accounts.app with
- *                                         Contents/Info.plist, a Contents/
- *                                         MacOS launcher and the app under
- *                                         Contents/Resources/app). The tar
+ *   ZCode-Accounts-<semver>-macOS-<arch>.zip  the macOS app bundle for one
+ *                                         architecture (arm64 or x64): a
+ *                                         Finder-native zip that unpacks to
+ *                                         ZCode Accounts.app, ready to drag
+ *                                         into Applications (double-click
+ *                                         the zip, drag the app; first open
+ *                                         via right-click, Open). The zip
  *                                         stream is written by hand so the
- *                                         launcher's executable bit is
- *                                         preserved no matter what host
- *                                         builds it (Windows cannot set
- *                                         Unix modes). The app inside still
- *                                         needs Node.js on the Mac to run.
+ *                                         Unix modes ride along no matter
+ *                                         what host builds it (Windows
+ *                                         cannot set Unix modes): the
+ *                                         launcher and the embedded Node
+ *                                         binary carry 0755 in their zip
+ *                                         entries and macOS restores them on
+ *                                         extraction. The bundle embeds the
+ *                                         official Node.js runtime
+ *                                         (EMBEDDED_NODE_VERSION, darwin
+ *                                         tarballs from nodejs.org, checked
+ *                                         against their published
+ *                                         SHASUMS256.txt before use) under
+ *                                         Contents/Resources/runtime, so no
+ *                                         Node.js is needed on the Mac. Each
+ *                                         bundle is one zip per architecture
+ *                                         to keep every download reasonable.
  *
  * Every artifact is verified before the script reports success: the zip
- * listing and its VERSION are checked, the bundle tar is parsed back (modes,
- * launcher, plist), the setup exe is launched with --version and must answer
+ * listing and its VERSION are checked, each bundle zip is parsed back (modes,
+ * launcher, plist, runtime, app tree) and unpacked with the system tar when
+ * one is available, the setup exe is launched with --version and must answer
  * with its version, and every checksum is recomputed. --release additionally
  * checks `gh auth status`, refuses an existing v<semver> tag and publishes
  * with `gh release create --generate-notes`.
  *
- * The script only writes inside its out dir and inside mkdtemp folders under
- * os.tmpdir(); it starts nothing long-running, kills nothing and touches
- * nothing else (the only outside writes are the npm cache that `npx postject`
- * keeps for itself). Nothing here is Windows-only: system commands used are
- * git, gh, tar and the SEA toolchain, all of them cross-platform.
+ * The script only writes inside its out dir, inside mkdtemp folders under
+ * os.tmpdir() and inside the node runtime cache under os.tmpdir(); it starts
+ * nothing long-running, kills nothing and touches nothing else (the only
+ * other outside writes are the npm cache that `npx postject` keeps for
+ * itself). Nothing here is Windows-only: system commands used are git, gh,
+ * tar and the SEA toolchain, all of them cross-platform.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -69,13 +86,17 @@ export const SUMS_NAME = "SHA256SUMS.txt";
 export const MAC_LAUNCHER_NAME = "ZCode Accounts";
 export const BUNDLE_ROOT = "ZCode Accounts.app";
 export const ICNS_NAME = "ZCodeAccounts.icns";
+/** The Node.js runtime embedded in every macOS bundle (a v22 LTS release).
+ * Bump it to ship a newer runtime; the build fetches the darwin tarballs from
+ * nodejs.org and checks them against the release's published SHASUMS256.txt. */
+export const EMBEDDED_NODE_VERSION = "22.23.5";
+export const NODE_DIST_BASE = "https://nodejs.org/dist";
+/** Inside the bundle: Contents/Resources/<RUNTIME_DIR>/bin/node. */
+export const RUNTIME_DIR = "runtime";
 /** Files lifted out of the committed tree into the setup exe (export-ignore
  * keeps them out of the release zip, but the .cmd installer flow ships them
  * and the app tells users to re-run the patch after a bridge update). */
 export const EXTRA_FILES = ["patch-zcode-acp-server.mjs", "patch-t3-nightly.mjs", "set-model-context-window.mjs", "run-finalize.vbs"];
-/** A fixed timestamp for every tar entry so builds are reproducible byte for
- * byte (2024-01-01T00:00:00Z). */
-const TAR_MTIME = 1704067200;
 
 /* ---------- small pure helpers (tested by test-build-installers.mjs) ---------- */
 
@@ -131,14 +152,27 @@ export function parseArgs(argv) {
 	return args;
 }
 
-/** The release contract names (updater.mjs looks for the zip's exact name). */
+/** The release contract names (updater.mjs looks for the app zip's exact
+ * name; the macOS bundles are one zip per architecture). */
 export function artifactNames(version) {
 	return {
 		zip: `zcode-accounts-${version}.zip`,
 		setup: `ZCode-Accounts-Setup-${version}.exe`,
-		mac: `ZCode-Accounts-${version}-macOS.tar.gz`,
+		macArm64: `ZCode-Accounts-${version}-macOS-arm64.zip`,
+		macX64: `ZCode-Accounts-${version}-macOS-x64.zip`,
+		macArches: ["arm64", "x64"],
 		sums: SUMS_NAME,
 	};
+}
+
+/** The name of one official Node.js darwin tarball on nodejs.org/dist. */
+export function nodeTarballName(version, arch) {
+	return `node-v${version}-darwin-${arch}.tar.gz`;
+}
+
+/** What the bundle's runtime/version.txt says, so a broken install can be traced. */
+export function renderRuntimeVersionText(version, arch) {
+	return `node v${version} darwin-${arch}, from ${NODE_DIST_BASE}/v${version}/\n`;
 }
 
 /** sha256sum lines: "<hash>  <name>" with LF endings (parseSums reads it back). */
@@ -194,53 +228,97 @@ export function zipReadEntries(buf) {
 }
 
 /**
- * ustar: a tar archive buffer from entries {name, mode, type, data}. Fixed
- * mtime, root owner, no dev fields: the same tree always produces the same
- * bytes, on any host. Names must fit the ustar name field (they do: the
- * longest bundle path is well under 100 chars).
+ * The crc32 the zip format requires (IEEE, reflected, the usual table).
  */
-export function buildTar(entries) {
-	const blocks = [];
-	for (const e of entries) {
-		let name = e.name;
-		let prefix = "";
-		if (Buffer.byteLength(name, "utf8") > 100) {
-			// ustar: split at a "/" so the head rides in the 155-byte prefix field
-			let cut = -1;
-			for (let i = 0; i <= 155 && i < name.length - 1; i++) {
-				if (name[i] === "/" && Buffer.byteLength(name.slice(i + 1), "utf8") <= 100) { cut = i; break; }
-			}
-			if (cut < 0) throw new Error(`tar: name cannot fit ustar name and prefix fields: ${e.name}`);
-			prefix = name.slice(0, cut);
-			name = name.slice(cut + 1);
-		}
-		const data = e.type === "dir" ? Buffer.alloc(0) : e.data;
-		const header = Buffer.alloc(512, 0);
-		header.write(name, 0, 100, "utf8");
-		header.write(prefix, 345, 155, "utf8");
-		header.write((((e.mode ?? 0o644) & 0o7777)).toString(8).padStart(7, "0") + "\0", 100, 8, "latin1");
-		header.write("0000000\0", 108, 8, "latin1"); // uid
-		header.write("0000000\0", 116, 8, "latin1"); // gid
-		header.write(data.length.toString(8).padStart(11, "0") + "\0", 124, 12, "latin1");
-		header.write(TAR_MTIME.toString(8).padStart(11, "0") + "\0", 136, 12, "latin1");
-		header.write("        ", 148, 8, "latin1"); // checksum, while summing
-		header.write(e.type === "dir" ? "5" : "0", 156, 1, "latin1");
-		header.write("ustar\0", 257, 6, "latin1");
-		header.write("00", 263, 2, "latin1");
-		header.write("root", 265, 32, "latin1");
-		header.write("root", 297, 32, "latin1");
-		let sum = 0;
-		for (const b of header) sum += b;
-		header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "latin1");
-		blocks.push(header, data);
-		const pad = (512 - (data.length % 512)) % 512;
-		if (pad) blocks.push(Buffer.alloc(pad, 0));
+const CRC_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n;
+		for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		table[n] = c >>> 0;
 	}
-	blocks.push(Buffer.alloc(1024, 0)); // two zero blocks end the archive
-	return Buffer.concat(blocks);
+	return table;
+})();
+
+export function crc32(buf) {
+	let c = 0xffffffff;
+	for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+	return (c ^ 0xffffffff) >>> 0;
 }
 
-/** The inverse of buildTar, for verification and the tests. */
+/**
+ * A zip archive buffer from entries {name, mode, type, data}, the inverse of
+ * zipReadEntries: local headers + central directory + end record, deflate for
+ * file data. Written by hand so the Unix modes ride along on any host: every
+ * entry claims "made by Unix" and carries its mode in the external attributes
+ * (the high 16 bits), which macOS's unzip tools and Finder's own Archive
+ * Utility restore on extraction, executable bits included. Fixed DOS mtime,
+ * so the same tree produces the same bytes on any host.
+ */
+export function buildZipBuffer(entries) {
+	// 2024-01-01T00:00:00Z as DOS time/date (two-second granularity, year - 1980)
+	const DOS_TIME = 0;
+	const DOS_DATE = ((2024 - 1980) << 9) | (1 << 5) | 1;
+	const chunks = [];
+	const central = [];
+	let offset = 0;
+	for (const e of entries) {
+		const isDir = e.type === "dir" || e.name.endsWith("/");
+		const name = isDir && !e.name.endsWith("/") ? `${e.name}/` : e.name; // zip dirs carry a trailing slash
+		const data = isDir ? Buffer.alloc(0) : e.data;
+		const nameBuf = Buffer.from(name, "utf8");
+		if (nameBuf.length > 0xffff) throw new Error(`zip: name too long: ${name}`);
+		const method = isDir || data.length === 0 ? 0 : 8; // stored or deflated
+		const stored = method === 0 ? data : zlib.deflateRawSync(data, { level: 9 });
+		const mode = (e.mode ?? (isDir ? 0o755 : 0o644)) & 0o7777;
+		const unixMode = (isDir ? 0o040000 : 0o100000) | mode; // POSIX file type + perms
+		const extAttrs = ((unixMode & 0xffff) * 0x10000 + (isDir ? 0x10 : 0)) >>> 0; // high 16: mode, low: DOS attrs
+		const crc = isDir ? 0 : crc32(data);
+		const local = Buffer.alloc(30);
+		local.writeUInt32LE(0x04034b50, 0);
+		local.writeUInt16LE(20, 4); // version needed: 2.0 (deflate)
+		local.writeUInt16LE(0x0800, 6); // UTF-8 names
+		local.writeUInt16LE(method, 8);
+		local.writeUInt16LE(DOS_TIME, 10);
+		local.writeUInt16LE(DOS_DATE, 12);
+		local.writeUInt32LE(crc, 14);
+		local.writeUInt32LE(stored.length, 18);
+		local.writeUInt32LE(data.length, 22);
+		local.writeUInt16LE(nameBuf.length, 26);
+		chunks.push(local, nameBuf, stored);
+		const cd = Buffer.alloc(46);
+		cd.writeUInt32LE(0x02014b50, 0);
+		cd.writeUInt16LE((3 << 8) | 20, 4); // made by: Unix, spec 2.0 (modes are honored)
+		cd.writeUInt16LE(20, 6);
+		cd.writeUInt16LE(0x0800, 8);
+		cd.writeUInt16LE(method, 10);
+		cd.writeUInt16LE(DOS_TIME, 12);
+		cd.writeUInt16LE(DOS_DATE, 14);
+		cd.writeUInt32LE(crc, 16);
+		cd.writeUInt32LE(stored.length, 20);
+		cd.writeUInt32LE(data.length, 24);
+		cd.writeUInt16LE(nameBuf.length, 28);
+		cd.writeUInt32LE(extAttrs, 38);
+		cd.writeUInt32LE(offset, 42);
+		central.push(cd, nameBuf);
+		offset += 30 + nameBuf.length + stored.length;
+	}
+	const centralBuf = Buffer.concat(central);
+	if (offset + centralBuf.length > 0xfffffffe) throw new Error("zip: archive exceeds the 4 GB non-zip64 limit");
+	const eocd = Buffer.alloc(22);
+	eocd.writeUInt32LE(0x06054b50, 0);
+	eocd.writeUInt16LE(entries.length, 8);
+	eocd.writeUInt16LE(entries.length, 10);
+	eocd.writeUInt32LE(centralBuf.length, 12);
+	eocd.writeUInt32LE(offset, 16);
+	return Buffer.concat([...chunks, centralBuf, eocd]);
+}
+
+/**
+ * A ustar parser, the reader half of the container pair: it reads the official
+ * Node.js tarballs (which use ustar with occasional gnu/pax longname entries
+ * that parse as plain data and do not disturb the entries this build needs).
+ */
 export function readTar(buf) {
 	const out = [];
 	let off = 0;
@@ -294,23 +372,49 @@ export function buildIcns(pngBySize) {
 
 /* ---------- the macOS bundle ---------- */
 
-/** The Contents/MacOS launcher: LF endings, exec bit set by the tar writer. */
+/**
+ * The Contents/MacOS launcher: LF endings, exec bit set by the zip writer.
+ * It prefers the Node.js runtime embedded in the bundle and only falls back
+ * to a system Node.js (with a clear message) when the embedded one is gone.
+ * `--check` prints what it resolved and exits, so installs can be verified
+ * from a terminal and from CI without starting the app.
+ */
 export const MAC_LAUNCHER = [
 	"#!/bin/sh",
 	"# ZCode Accounts: starts the app from inside this bundle.",
-	"# Needs Node.js on the machine; it looks on PATH, then the usual spots.",
+	"# The bundle carries its own Node.js under Contents/Resources/runtime;",
+	"# a system Node.js is only a fallback for a damaged copy.",
 	"set -e",
 	'HERE="$(cd "$(dirname "$0")" && pwd)"',
-	'APP="$HERE/../Resources/app"',
-	'NODE_BIN="$(command -v node || true)"',
-	'if [ -z "$NODE_BIN" ]; then',
-	'  for c in /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do',
-	'    if [ -x "$c" ]; then NODE_BIN="$c"; break; fi',
-	"  done",
+	'RESOURCES="$HERE/../Resources"',
+	'APP="$RESOURCES/app"',
+	'EMBEDDED="$RESOURCES/runtime/bin/node"',
+	'NODE_BIN=""',
+	'NODE_SOURCE=""',
+	'if [ -x "$EMBEDDED" ]; then',
+	'\tNODE_BIN="$EMBEDDED"',
+	'\tNODE_SOURCE="bundled"',
+	"else",
+	'\tfor c in "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do',
+	'\t\tif [ -x "$c" ]; then',
+	'\t\t\tNODE_BIN="$c"',
+	'\t\t\tNODE_SOURCE="system"',
+	'\t\t\techo "ZCode Accounts: the bundled Node runtime is missing from this copy, using the system Node.js at $NODE_BIN." >&2',
+	"\t\t\tbreak",
+	"\t\tfi",
+	"\tdone",
 	"fi",
 	'if [ -z "$NODE_BIN" ]; then',
-	'  echo "ZCode Accounts needs Node.js. Install it from https://nodejs.org, then open this app again." >&2',
-	"  exit 1",
+	'\tMSG="ZCode Accounts could not start: its bundled Node runtime is missing and no system Node.js was found. Install Node.js from https://nodejs.org and open the app again."',
+	'\techo "$MSG" >&2',
+	'\tosascript -e "display dialog \\"$MSG\\" with title \\"ZCode Accounts\\" buttons {\\"OK\\"} default button 1 with icon caution giving up after 30" >/dev/null 2>&1 || true',
+	"\texit 1",
+	"fi",
+	'if [ "${1:-}" = "--check" ]; then',
+	'\techo "node: $NODE_BIN"',
+	'\techo "source: $NODE_SOURCE"',
+	'\techo "node-version: $("$NODE_BIN" --version 2>/dev/null || echo unknown)"',
+	"\texit 0",
 	"fi",
 	'exec "$NODE_BIN" "$APP/hub/accounts-app.mjs" "$@"',
 	"",
@@ -353,13 +457,16 @@ export function plistProblems(xml) {
 }
 
 /**
- * The bundle's tar entries from the app zip's entries: Contents/Info.plist,
- * the Contents/MacOS launcher (mode 0o755, whatever host builds it), the icon
- * when the PNGs for it are present, and the app tree under
- * Contents/Resources/app. App scripts that the git index marks executable
- * (.command launchers) keep their bit; everything else is 0o644.
+ * The bundle's entries from the app zip's entries: Contents/Info.plist, the
+ * Contents/MacOS launcher (mode 0o755, whatever host builds it), the icon
+ * when the PNGs for it are present, the embedded Node.js runtime under
+ * Contents/Resources/runtime when one is given ({arch, version, bin,
+ * license}), and the app tree under Contents/Resources/app. App scripts that
+ * the git index marks executable (.command launchers) keep their bit;
+ * everything else is 0o644. Dirs are 0o755, so a Finder extraction makes a
+ * working bundle on the spot.
  */
-export function bundleEntries({ version, app, icns }) {
+export function bundleEntries({ version, app, icns, runtime }) {
 	const entries = [];
 	const dir = (name) => entries.push({ name, mode: 0o755, type: "dir" });
 	dir(BUNDLE_ROOT);
@@ -369,6 +476,14 @@ export function bundleEntries({ version, app, icns }) {
 	entries.push({ name: `${BUNDLE_ROOT}/Contents/Info.plist`, mode: 0o644, type: "file", data: Buffer.from(renderInfoPlist(version, !!icns), "utf8") });
 	entries.push({ name: `${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`, mode: 0o755, type: "file", data: Buffer.from(MAC_LAUNCHER, "utf8") });
 	if (icns) entries.push({ name: `${BUNDLE_ROOT}/Contents/Resources/${ICNS_NAME}`, mode: 0o644, type: "file", data: icns });
+	if (runtime) {
+		const rt = `${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}`;
+		dir(rt);
+		dir(`${rt}/bin`);
+		entries.push({ name: `${rt}/bin/node`, mode: 0o755, type: "file", data: runtime.bin });
+		entries.push({ name: `${rt}/LICENSE`, mode: 0o644, type: "file", data: runtime.license });
+		entries.push({ name: `${rt}/version.txt`, mode: 0o644, type: "file", data: Buffer.from(renderRuntimeVersionText(runtime.version, runtime.arch), "utf8") });
+	}
 	const prefix = `${BUNDLE_ROOT}/Contents/Resources/app/`;
 	const sorted = [...app].filter((e) => !e.dir).sort((a, b) => a.name.localeCompare(b.name));
 	for (const e of sorted) {
@@ -422,8 +537,114 @@ function buildZip(outDir, names) {
 	return zipPath;
 }
 
-/** Step 2: the macOS bundle tar.gz, assembled in memory from the app zip. */
-function buildMacBundle(outDir, names, zipPath) {
+/* ---------- the embedded Node.js runtime ---------- */
+
+/**
+ * The published-checksum gate: the downloaded Node.js tarball must match the
+ * sha256 line that nodejs.org publishes for it in the release's
+ * SHASUMS256.txt. A tarball that is not listed there is refused outright.
+ */
+export function verifyNodeSums({ sumsText, tarballName, tarballPath, tarballHash = null }) {
+	const expected = parseSums(sumsText).get(tarballName);
+	if (!expected) throw new Error(`${tarballName} is not listed in the SHASUMS256.txt published with this Node.js release; refusing to embed it`);
+	const actual = tarballHash ?? sha256File(tarballPath);
+	if (actual !== expected) throw new Error(`${tarballName} does not match its published sha256 checksum (${actual} vs ${expected}); refusing to embed it`);
+	return expected;
+}
+
+/** https download to a file, redirects followed, hard timeout. */
+function downloadToFile(url, dest, { timeoutMs = 600_000, redirects = 0 } = {}) {
+	return new Promise((resolve, reject) => {
+		if (redirects > 5) return reject(new Error(`too many redirects downloading ${url}`));
+		let req;
+		try {
+			req = https.get(url, { headers: { "User-Agent": "zcode-accounts-hub-build" } }, (res) => {
+				if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+					res.resume();
+					downloadToFile(new URL(res.headers.location, url).href, dest, { timeoutMs, redirects: redirects + 1 }).then(resolve, reject);
+					return;
+				}
+				if (res.statusCode !== 200) {
+					res.resume();
+					return reject(new Error(`the download failed (HTTP ${res.statusCode}) for ${url}`));
+				}
+				const out = createWriteStream(dest);
+				res.on("error", reject);
+				out.on("error", reject);
+				out.on("finish", resolve);
+				res.pipe(out);
+			});
+		} catch (e) {
+			return reject(e);
+		}
+		req.setTimeout(timeoutMs, () => req.destroy(new Error(`the download timed out: ${url}`)));
+		req.on("error", reject);
+	});
+}
+
+async function downloadToFileRetry(url, dest) {
+	let last = null;
+	for (let attempt = 1; attempt <= 2; attempt++) {
+		try {
+			return await downloadToFile(url, dest);
+		} catch (e) {
+			last = e;
+			if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
+		}
+	}
+	throw last;
+}
+
+/**
+ * The embedded Node.js runtime for one darwin architecture: the official
+ * binary and LICENSE file, extracted from the nodejs.org tarball after its
+ * published sha256 verified. Cached under os.tmpdir() keyed by version and
+ * arch; a cached copy is only used after its hash matches the cached copy of
+ * the official SHASUMS256.txt again.
+ */
+async function prepareNodeRuntime(arch, tmp) {
+	const version = EMBEDDED_NODE_VERSION;
+	const tarballName = nodeTarballName(version, arch);
+	const cacheDir = path.join(os.tmpdir(), "zca-node-runtime-cache", `node-v${version}-darwin-${arch}`);
+	const cacheBin = path.join(cacheDir, "node");
+	const cacheLicense = path.join(cacheDir, "LICENSE");
+	const cacheSums = path.join(cacheDir, "SHASUMS256.txt"); // the official file, kept for provenance
+	const cacheHash = path.join(cacheDir, "node.sha256"); // the hash of the extracted binary, recorded when it was verified
+	if (existsSync(cacheBin) && existsSync(cacheLicense) && existsSync(cacheHash)) {
+		const expected = readFileSync(cacheHash, "utf8").trim().toLowerCase();
+		if (/^[0-9a-f]{64}$/.test(expected) && sha256File(cacheBin) === expected) {
+			console.log(`      ${arch}: verified Node v${version} runtime found in the cache (${cacheDir})`);
+			return { arch, version, bin: readFileSync(cacheBin), license: readFileSync(cacheLicense) };
+		}
+		console.log(`      ${arch}: cache copy failed its checksum, downloading again`);
+	}
+	console.log(`      ${arch}: downloading Node v${version} (${tarballName}) from ${NODE_DIST_BASE}/v${version}/`);
+	const tarballPath = path.join(tmp, tarballName);
+	const sumsPath = path.join(tmp, `SHASUMS256-${arch}.txt`);
+	await downloadToFileRetry(`${NODE_DIST_BASE}/v${version}/${tarballName}`, tarballPath);
+	await downloadToFileRetry(`${NODE_DIST_BASE}/v${version}/SHASUMS256.txt`, sumsPath);
+	verifyNodeSums({ sumsText: readFileSync(sumsPath, "utf8"), tarballName, tarballPath });
+	// Only what the bundle ships leaves the tarball: the node binary and the
+	// license that must ride along with it (readTarGz parses the tar in
+	// memory). The official darwin tarballs root at node-v<ver>-darwin-<arch>/.
+	const root = `node-v${version}-darwin-${arch}`;
+	const members = readTarGz(readFileSync(tarballPath));
+	const bin = members.find((e) => e.name === `${root}/bin/node`);
+	const license = members.find((e) => e.name === `${root}/LICENSE`);
+	if (!bin || bin.size === 0) throw new Error(`${tarballName}: ${root}/bin/node is missing from the tarball`);
+	if (!license || license.size === 0) throw new Error(`${tarballName}: ${root}/LICENSE is missing from the tarball`);
+	mkdirSync(cacheDir, { recursive: true });
+	writeFileSync(cacheBin, bin.data);
+	writeFileSync(cacheLicense, license.data);
+	writeFileSync(cacheHash, createHash("sha256").update(bin.data).digest("hex") + "\n");
+	copyFileSync(sumsPath, cacheSums);
+	writeFileSync(path.join(cacheDir, "version.txt"), renderRuntimeVersionText(version, arch));
+	return { arch, version, bin: bin.data, license: license.data };
+}
+
+/** Step 2: the macOS bundles, one Finder-native zip per architecture,
+ * assembled in memory from the app zip plus the embedded Node.js runtime. */
+async function buildMacBundles(outDir, names, zipPath, tmp) {
 	const app = zipReadEntries(readFileSync(zipPath));
 	// The icon: PNGs rendered by hub/tools/build-icon.mjs ride in the app tree.
 	const png = (n) => app.find((e) => e.name === `hub/static/icon-preview/${n}`)?.data;
@@ -438,40 +659,75 @@ function buildMacBundle(outDir, names, zipPath) {
 	} catch {
 		console.log("      note: no icon PNGs in the app tree; the bundle ships without an icon");
 	}
-	const tar = buildTar(bundleEntries({ version: names.version, app, icns }));
-	const macPath = path.join(outDir, names.mac);
-	writeFileSync(macPath, zlib.gzipSync(tar, { level: 9 }));
-	// Verify: parse it back, then unpack it with the system tar as a cross-check.
-	const read = readTarGz(readFileSync(macPath));
-	const launcher = read.find((e) => e.name === `${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`);
-	const plist = read.find((e) => e.name === `${BUNDLE_ROOT}/Contents/Info.plist`);
-	const problems = plist ? plistProblems(plist.data.toString("utf8")) : ["Info.plist missing"];
+	const macPaths = [];
+	for (const arch of names.macArches) {
+		const runtime = await prepareNodeRuntime(arch, tmp);
+		const name = arch === "arm64" ? names.macArm64 : names.macX64;
+		const bundlePath = path.join(outDir, name);
+		writeFileSync(bundlePath, buildZipBuffer(bundleEntries({ version: names.version, app, icns, runtime })));
+		verifyMacBundleZip(bundlePath, runtime);
+		verifyMacBundleUnpack(bundlePath);
+		macPaths.push(bundlePath);
+	}
+	return macPaths;
+}
+
+/** Parse a built bundle zip back and demand the layout a Mac needs to run it. */
+function verifyMacBundleZip(bundlePath, runtime) {
+	const name = path.basename(bundlePath);
+	const entries = zipReadEntries(readFileSync(bundlePath));
+	const find = (n) => entries.find((e) => e.name === n);
+	const launcher = find(`${BUNDLE_ROOT}/Contents/MacOS/${MAC_LAUNCHER_NAME}`);
 	if (!launcher || launcher.mode !== 0o755 || launcher.data.subarray(0, 9).toString("utf8") !== "#!/bin/sh") {
-		throw new Error(`${names.mac}: the launcher is missing, not 0755, or has no shebang`);
+		throw new Error(`${name}: the launcher is missing, not 0755, or has no shebang`);
 	}
-	if (problems.length) throw new Error(`${names.mac}: Info.plist problems: ${problems.join("; ")}`);
-	const appEntry = read.find((e) => e.name === `${BUNDLE_ROOT}/Contents/Resources/app/hub/accounts-app.mjs`);
-	if (!appEntry || appEntry.size === 0) throw new Error(`${names.mac}: the app tree did not make it into the bundle`);
+	const plist = find(`${BUNDLE_ROOT}/Contents/Info.plist`);
+	const problems = plist ? plistProblems(plist.data.toString("utf8")) : ["Info.plist missing"];
+	if (problems.length) throw new Error(`${name}: Info.plist problems: ${problems.join("; ")}`);
+	const appEntry = find(`${BUNDLE_ROOT}/Contents/Resources/app/hub/accounts-app.mjs`);
+	if (!appEntry || appEntry.size === 0) throw new Error(`${name}: the app tree did not make it into the bundle`);
+	const nodeEntry = find(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/bin/node`);
+	if (!nodeEntry || nodeEntry.mode !== 0o755) throw new Error(`${name}: the embedded node is missing or not 0755`);
+	if (!nodeEntry.data.equals(runtime.bin)) throw new Error(`${name}: the embedded node bytes differ from the verified download`);
+	if (!find(`${BUNDLE_ROOT}/Contents/Resources/${RUNTIME_DIR}/LICENSE`)) throw new Error(`${name}: the Node.js LICENSE file is missing from the runtime`);
+}
+
+/**
+ * The cross-check with real unzip tools: bsdtar (macOS, Windows 10) and unzip
+ * both read this zip; where either exists, it must produce the launcher and
+ * the embedded node on disk, with the executable bits intact on Unix hosts
+ * (that is what makes double-click work after Finder unpacks the artifact).
+ */
+function verifyMacBundleUnpack(bundlePath) {
+	const name = path.basename(bundlePath);
+	const unpack = mkdtempSync(path.join(os.tmpdir(), "zca-bundle-check-"));
 	try {
-		const unpack = mkdtempSync(path.join(os.tmpdir(), "zca-bundle-check-"));
-		try {
-			run("tar", ["-xzf", macPath, "-C", unpack]);
-			const wanted = [
-				path.join(unpack, BUNDLE_ROOT, "Contents", "Info.plist"),
-				path.join(unpack, BUNDLE_ROOT, "Contents", "Resources", "app", "hub", "accounts-app.mjs"),
-			];
-			for (const f of wanted) {
-				if (!existsSync(f)) throw new Error(`${names.mac}: the system tar did not unpack ${f}`);
-			}
-		} finally {
-			rmSync(unpack, { recursive: true, force: true });
+		// bsdtar handles zip on macOS and Windows; GNU tar (Linux) cannot, unzip can.
+		const tools = process.platform === "win32"
+			? [["tar", ["-xf", bundlePath, "-C", unpack]], ["unzip", ["-q", bundlePath, "-d", unpack]]]
+			: [["unzip", ["-q", bundlePath, "-d", unpack]], ["tar", ["-xf", bundlePath, "-C", unpack]]];
+		let extracted = false;
+		for (const [cmd, args] of tools) {
+			const r = run(cmd, args);
+			if (r.status === 0) { extracted = true; break; }
 		}
-	} catch (e) {
-		if (String(e.message).includes("could not run")) {
-			console.log(`      note: system tar unavailable, header parse only (${e.message})`);
-		} else throw e;
+		if (!extracted) {
+			console.log(`      note: no system zip extractor for ${name}, central directory parse only`);
+			return;
+		}
+		const wanted = [
+			path.join(unpack, BUNDLE_ROOT, "Contents", "MacOS", MAC_LAUNCHER_NAME),
+			path.join(unpack, BUNDLE_ROOT, "Contents", "Resources", RUNTIME_DIR, "bin", "node"),
+		];
+		for (const f of wanted) {
+			if (!existsSync(f)) throw new Error(`${name}: the extractor did not produce ${path.basename(f)}`);
+			if (process.platform !== "win32" && (statSync(f).mode & 0o111) !== 0o111) {
+				throw new Error(`${name}: ${path.basename(f)} lost its executable bit on extraction (${(statSync(f).mode & 0o777).toString(8)})`);
+			}
+		}
+	} finally {
+		rmSync(unpack, { recursive: true, force: true });
 	}
-	return macPath;
 }
 
 /** Step 3: the Windows setup exe. Node SEA: blob from sea-config, node.exe
@@ -535,9 +791,9 @@ function buildSums(outDir, names, files) {
 /** Drop stale artifacts of older versions from the out dir. */
 function cleanOutDir(outDir, names) {
 	if (!existsSync(outDir)) return;
+	const current = new Set([names.zip, names.setup, names.macArm64, names.macX64, names.sums]);
 	for (const f of readdirSync(outDir)) {
-		if (f !== names.zip && f !== names.setup && f !== names.mac && f !== names.sums &&
-			(f.startsWith("zcode-accounts-") || f.startsWith("ZCode-Accounts-") || f === SUMS_NAME)) {
+		if (!current.has(f) && (f.startsWith("zcode-accounts-") || f.startsWith("ZCode-Accounts-") || f === SUMS_NAME)) {
 			rmSync(path.join(outDir, f), { force: true });
 			console.log(`      removed stale ${f}`);
 		}
@@ -547,8 +803,9 @@ function cleanOutDir(outDir, names) {
 const USAGE =
 	"Usage: node hub/tools/build-installers.mjs [--release] [--out <dir>]\n" +
 	"  builds the release zip, SHA256SUMS.txt, the Windows setup exe and the\n" +
-	"  macOS app bundle into dist/ (or --out <dir>); --release publishes them\n" +
-	"  as the GitHub Release v<VERSION> with gh.";
+	"  macOS app bundles (arm64 and x64, with the embedded Node runtime) into\n" +
+	"  dist/ (or --out <dir>); --release publishes them as the GitHub Release\n" +
+	"  v<VERSION> with gh.";
 
 /* ---------- main ---------- */
 
@@ -566,14 +823,14 @@ export async function main(argv = process.argv.slice(2)) {
 		console.log("[1/4] App zip (git archive HEAD)");
 		const zipPath = buildZip(outDir, names);
 		console.log(`      ${names.zip} (${sizeOf(zipPath)})`);
-		console.log("[2/4] macOS app bundle");
-		const macPath = buildMacBundle(outDir, names, zipPath);
-		console.log(`      ${names.mac} (${sizeOf(macPath)})`);
+		console.log("[2/4] macOS app bundles (arm64 and x64, embedded Node runtime)");
+		const macPaths = await buildMacBundles(outDir, names, zipPath, tmp);
+		for (const p of macPaths) console.log(`      ${path.basename(p)} (${sizeOf(p)})`);
 		console.log("[3/4] Windows setup exe (Node SEA)");
 		const setupPath = buildSetupExe(outDir, names, zipPath, tmp);
 		if (setupPath) console.log(`      ${names.setup} (${sizeOf(setupPath)})`);
 		console.log("[4/4] SHA256SUMS.txt");
-		const built = [zipPath, macPath, setupPath].filter(Boolean);
+		const built = [zipPath, ...macPaths, setupPath].filter(Boolean);
 		const sumsPath = buildSums(outDir, names, built);
 		console.log(`      ${names.sums} (${built.length} artifacts covered)`);
 		console.log("All artifacts built and verified.");

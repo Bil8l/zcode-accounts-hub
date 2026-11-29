@@ -30,3 +30,21 @@ jobs:
 
       - name: Run every hub/tools/test-*.mjs test (glob-discovered)
         run: node .github/workflows/run-tests.mjs
+
+  macos-bundle:
+    name: macOS drag-and-drop bundle
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Build the macOS bundles (downloads the pinned Node runtimes from nodejs.org)
+        run: node hub/tools/build-installers.mjs --out dist
+
+      - name: Exercise the bundle on real macOS (extract, launch the embedded node, updater)
+        env:
+          ZCA_MACOS_BUNDLE_FULL: "1"
+        run: node hub/tools/test-macos-bundle.mjs --dist dist

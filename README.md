@@ -8,26 +8,25 @@ Runs on Windows and macOS.
 
 ## Install
 
-Newest releases offer ready installers: download
-`ZCode-Accounts-Setup-<ver>.exe` (Windows, double-click; no Node needed to
-run the installer itself) or unpack `ZCode-Accounts-<ver>-macOS.tar.gz` and
-double-click the app inside (macOS; Node.js is still needed on the Mac to
-run the app).
+Newest releases offer ready installers for both systems:
 
-One command file per system; each one downloads the newest release, sets
-everything up (app files, `zcode-acp-server` via npm, the bridge patches,
-shortcuts) and starts the app. Re-running it updates the app; accounts and
-settings in `~/.zcode-accounts` are kept. The repo is private, so an installer
-asks once for a GitHub token with read access (or set `ZCA_GITHUB_TOKEN`); it
-is kept in memory only.
+- **Windows:** download `ZCode-Accounts-Setup-<ver>.exe`, double-click it. No
+  Node is needed to run the installer. If SmartScreen asks: More info, Run
+  anyway.
+- **macOS:** download the zip for your Mac's chip
+  (`ZCode-Accounts-<ver>-macOS-arm64.zip` on Apple Silicon,
+  `ZCode-Accounts-<ver>-macOS-x64.zip` on Intel), double-click it in Finder
+  and drag **ZCode Accounts** into Applications. The app carries its own
+  Node.js, so nothing else is needed on the Mac. The first time you open it:
+  right-click, Open (the app is not code-signed).
 
-- **macOS:** `Install-ZCode-Accounts-macOS.command`, double-click it. The first
-  time: right-click, Open. If macOS says it has no permission, run
-  `chmod +x Install-ZCode-Accounts-macOS.command` once, then double-click.
-- **Windows:** `Install-ZCode-Accounts-Windows.cmd`, double-click it. If
-  SmartScreen asks: More info, Run anyway.
+Updates happen inside the app (one click in its window), so this is a
+one-time install: newer releases arrive through the app's own updater, which
+swaps the app files and keeps accounts, balances and settings in
+`~/.zcode-accounts`.
 
-Prefer setting it up by hand? The steps are under "Open the app" below.
+Prefer setting it up by hand from a checkout? The steps are under
+"Open the app" below.
 
 ## Open the app
 
@@ -39,11 +38,12 @@ Prefer setting it up by hand? The steps are under "Open the app" below.
 
 **macOS**
 
-Needs Node.js (nodejs.org), the ZCode desktop app, and
-`npm install -g zcode-acp-server`. Then:
-
-- **Finder:** double-click **ZCode Accounts.command** in the `hub` folder.
-- **Terminal:** `node hub/accounts-app.mjs`
+- **Installed app:** open **ZCode Accounts** from Applications. It carries
+  its own Node.js, so the Mac needs nothing else for the app itself.
+- **From a checkout:** needs Node.js (nodejs.org), the ZCode desktop app, and
+  `npm install -g zcode-acp-server`. Then double-click
+  **ZCode Accounts.command** in the `hub` folder, or run
+  `node hub/accounts-app.mjs` in a terminal.
 
 The first run may ask macOS to confirm opening a file that came from the
 internet (right-click, Open). Two settings read differently on macOS:
@@ -119,6 +119,8 @@ The window closes its background server about a minute after you close it.
 | `hub/tools/test-forecast.mjs` | Quick assertions for the forecast math (`node hub/tools/test-forecast.mjs`) |
 | `hub/static/rank.js` | Which account to use next: the one-time grant that ends soonest first, then most tokens at risk, then most % left. Drives the "Use first" sort (the default) and the "Next up" tag; plain data in, so automatic account switching can reuse it |
 | `hub/tools/test-rank.mjs` | Quick assertions for that order (`node hub/tools/test-rank.mjs`) |
+| `hub/tools/test-updater-bundle.mjs` | The updater against the macOS bundle layout, headless on every platform: the swap replaces only the app tree while the launcher and the embedded Node runtime stay byte for byte, the next launch runs the new version, a failed swap rolls back |
+| `hub/tools/test-macos-bundle.mjs` | The full bundle smoke test (gated, `ZCA_MACOS_BUNDLE_FULL=1`): builds the bundles, extracts one, launches the embedded node, checks the launcher's node resolution and runs the updater against a copy of the real bundle. CI runs it on macos-latest | |
 | `hub/safe-remove.mjs` | Deletes an account folder without following links |
 | `hub/screenshot.mjs` | Renders the app in demo mode and saves a PNG of every tab in dark and light (`node hub/screenshot.mjs <outDir> [--expand] [--login]`) |
 | `hub/acp-smoke.mjs`, `hub/trace-proxy.mjs` | Test tools (one-prompt client, message recorder) |
@@ -133,10 +135,12 @@ and the T3 patch after a T3 Code update.
 
 ## Development & releases
 
-The repo runs CI on every PR (Windows, macOS and Linux runners, Node 20:
-syntax-check of every tracked `.mjs`, then every `hub/tools/test-*.mjs`).
-Releases are built locally, no CI jobs involved. One command builds and
-verifies everything into `dist/`:
+The repo runs CI on every PR: the three-platform suite (Windows, macOS and
+Linux runners, Node 20: syntax-check of every tracked `.mjs`, then every
+`hub/tools/test-*.mjs`) plus a macos-latest job that builds the macOS
+bundles, extracts one, launches the embedded Node binary and runs the
+updater checks against the bundle. Releases are built locally, no release
+jobs involved. One command builds and verifies everything into `dist/`:
 
     node hub/tools/build-installers.mjs
 
@@ -154,19 +158,31 @@ notes, or `--out <dir>` to build somewhere else. It builds:
   app. No Node is needed to run the installer. For scripts and tests it
   takes `--dir <path>`, `--no-shortcuts`, `--no-launch`, `--no-bridge`;
   `--version` prints the setup version.
-- `ZCode-Accounts-<semver>-macOS.tar.gz`: the `ZCode Accounts.app` bundle
-  (Info.plist, an executable launcher, the app tree under
-  `Contents/Resources/app`). Built anywhere; the tar carries the launcher's
-  executable bit no matter which host builds it. The app inside still needs
-  Node.js on the Mac; the launcher looks on PATH and says so when it is
-  missing.
+- `ZCode-Accounts-<semver>-macOS-arm64.zip` and
+  `ZCode-Accounts-<semver>-macOS-x64.zip`: the `ZCode Accounts.app` bundle
+  per Mac architecture (Info.plist, an executable launcher, the embedded
+  Node.js runtime under `Contents/Resources/runtime`, the app tree under
+  `Contents/Resources/app`), packed as a Finder-native zip: double-click it,
+  drag the app to Applications. The zip is written by hand so the Unix modes
+  ride in every entry no matter which host builds it; Finder restores them
+  on extraction, executable bits included. The embedded Node runtime (the
+  official nodejs.org darwin tarballs, verified against their published
+  `SHASUMS256.txt` before use) means no Node.js is needed on the Mac; the
+  launcher inside the bundle prefers it and only falls back to a system
+  Node.js, with a clear message, if it is missing. Updates still happen
+  inside the app: the updater swaps the app tree and leaves the launcher and
+  the runtime alone (`hub/tools/test-updater-bundle.mjs` verifies this on
+  every platform; `hub/tools/test-macos-bundle.mjs` does the same against a
+  real extracted bundle in CI and wherever `ZCA_MACOS_BUNDLE_FULL=1`).
 
 Every artifact is verified before the script reports success (zip contents
-and VERSION, plist and launcher modes, the setup exe answering `--version`,
-checksums recomputed). The fast logic of the script runs in CI on all three
-platforms (`hub/tools/test-build-installers.mjs`); the slow full build and
-the scripted install are exercised locally with
-`ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs`.
+and VERSION, bundle structure and modes, the setup exe answering
+`--version`, checksums recomputed). The fast logic of the script runs in CI
+on all three platforms (`hub/tools/test-build-installers.mjs`); the slow
+full build, the runtime downloads and the scripted install are exercised
+with `ZCA_INSTALLERS_FULL=1 node hub/tools/test-build-installers.mjs` and,
+on a Mac or in CI, `ZCA_MACOS_BUNDLE_FULL=1 node
+hub/tools/test-macos-bundle.mjs`.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, running the app and tests,
   screenshots, branch naming, the PR checklist.
