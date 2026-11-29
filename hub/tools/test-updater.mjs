@@ -72,6 +72,7 @@ try {
 	check("findRelease: drafts and prereleases are refused", findRelease({ tag_name: "v1.4.2", assets, draft: true }) === null && findRelease({ tag_name: "v1.4.2", assets, prerelease: true }) === null);
 	check("findRelease: a release without the contract zip is refused", findRelease({ tag_name: "v2.0.0", assets: [{ name: "other.zip", browser_download_url: "u" }] }) === null);
 	check("findRelease: a non-semver tag is refused", findRelease({ tag_name: "nightly-build", assets }) === null);
+	check("findRelease: reports every asset name (the sums covers release artifacts)", same(found?.assetNames, ["zcode-accounts-1.4.2.zip", "SHA256SUMS.txt", "source.tar.gz"]));
 
 	/* ---------- checksums ---------- */
 	const sumsRead = parseSums(`${"a".repeat(64)}  one.zip\n${"b".repeat(64)} *hub/app.mjs\nnot-a-line\n`);
@@ -92,6 +93,19 @@ try {
 	makeAppTree(newTree15, "1.5.0");
 	const zip15 = path.join(tmp, "wrapped-15.zip");
 	makeZip(newTree15, zip15, true);
+	// The real release shape since build-installers.mjs: SHA256SUMS.txt covers the
+	// release artifacts (the zip, the macOS bundle, the Windows setup), which live
+	// beside the zip, never inside it. The artifact URLs point at /missing on
+	// purpose: the updater must verify the zip it downloads and never fetch the
+	// other artifacts.
+	const newTree16 = path.join(tmp, "new-app-16"); // a later payload for the real-shape release
+	makeAppTree(newTree16, "1.6.0");
+	const zip16 = path.join(tmp, "flat-16.zip");
+	makeZip(newTree16, zip16);
+	const zip16Bytes = readFileSync(zip16);
+	const macBytes = Buffer.from("fake macOS bundle");
+	const exeBytes = Buffer.from("fake windows setup");
+	const realSumsText = `${createHash("sha256").update(zip16Bytes).digest("hex")}  zcode-accounts-1.6.0.zip\n${createHash("sha256").update(macBytes).digest("hex")}  ZCode-Accounts-1.6.0-macOS.tar.gz\n${createHash("sha256").update(exeBytes).digest("hex")}  ZCode-Accounts-Setup-1.6.0.exe\n`;
 
 	const server = http.createServer((req, res) => {
 		// A connection reset mid-response (CI load, a client that stops reading)
@@ -106,6 +120,9 @@ try {
 		if (p === "/release-noasset.json") return json({ tag_name: "v2.0.0", assets: [{ name: "other.zip", browser_download_url: "u" }] });
 		if (p === "/asset/zcode-accounts-1.4.2.zip") return bytes(flatBytes, "application/zip");
 		if (p === "/asset/SHA256SUMS.txt") return bytes(sumsText, "text/plain");
+		if (p === "/release-real.json") return json({ tag_name: "v1.6.0", body: "The real release shape: sums over the release artifacts.", assets: [{ name: "zcode-accounts-1.6.0.zip", browser_download_url: `http://127.0.0.1:${port}/asset/zcode-accounts-1.6.0.zip` }, { name: "ZCode-Accounts-1.6.0-macOS.tar.gz", browser_download_url: `http://127.0.0.1:${port}/missing` }, { name: "ZCode-Accounts-Setup-1.6.0.exe", browser_download_url: `http://127.0.0.1:${port}/missing` }, { name: "SHA256SUMS.txt", browser_download_url: `http://127.0.0.1:${port}/asset/SHA256SUMS-real.txt` }] });
+		if (p === "/asset/zcode-accounts-1.6.0.zip") return bytes(zip16Bytes, "application/zip");
+		if (p === "/asset/SHA256SUMS-real.txt") return bytes(realSumsText, "text/plain");
 		if (p === "/asset-15") return bytes(readFileSync(zip15), "application/zip");
 		if (p === "/redirect") { res.writeHead(302, { location: "/asset-15" }); return res.end(); }
 		if (p === "/broken") return bytes(Buffer.from("this is not a zip"), "application/zip");
@@ -155,6 +172,13 @@ try {
 	ok = false;
 	try { verifySums({ sumsText: missingSums, zipName: "zcode-accounts-1.4.2.zip", dir: newTree }); } catch { ok = true; }
 	check("verifySums: a listed file missing from the package is a mismatch", ok);
+	const artifactSums = `${"e".repeat(64)}  ZCode-Accounts-Setup-1.6.0.exe\n${sha256File(path.join(newTree, "VERSION"))}  VERSION\n`;
+	ok = false;
+	try { verifySums({ sumsText: artifactSums, zipName: "zcode-accounts-1.4.2.zip", dir: newTree, skipNames: ["ZCode-Accounts-Setup-1.6.0.exe"] }); ok = true; } catch {}
+	check("verifySums: entries naming other release artifacts are skipped (they live beside the zip, not inside it)", ok);
+	ok = false;
+	try { verifySums({ sumsText: artifactSums, zipName: "zcode-accounts-1.4.2.zip", dir: newTree }); } catch { ok = true; }
+	check("verifySums: without skipNames the artifact entries are still enforced", ok);
 
 	/* ---------- download & prepare ---------- */
 	const updatesDir = path.join(tmp, "updates");
@@ -167,6 +191,8 @@ try {
 	try { await downloadAndPrepare({ downloadUrl: `${base}/broken`, sumsUrl: `${base}/asset/SHA256SUMS.txt`, version: "9.9.9", updatesDir }); } catch { threw = true; }
 	check("downloadAndPrepare: a wrong checksum stops the install", threw);
 	check("downloadAndPrepare: failed staging is cleaned up", !existsSync(path.join(updatesDir, "staging-9.9.9")));
+	const preparedReal = await downloadAndPrepare({ downloadUrl: `${base}/asset/zcode-accounts-1.6.0.zip`, sumsUrl: `${base}/asset/SHA256SUMS-real.txt`, version: "1.6.0", updatesDir, skipNames: ["zcode-accounts-1.6.0.zip", "ZCode-Accounts-1.6.0-macOS.tar.gz", "ZCode-Accounts-Setup-1.6.0.exe"] });
+	check("downloadAndPrepare: the real release shape (sums over the artifacts) stages cleanly", readFileSync(path.join(preparedReal.appDir, "VERSION"), "utf8").trim() === "1.6.0");
 
 	/* ---------- apply: the safe swap ---------- */
 	const applied = applyUpdate({ stagingRoot: preparedSums.stagingRoot, appDir: preparedSums.appDir, appRoot: appTree, updatesDir, oldVersion: "1.0.0", newVersion: "1.4.2" });
@@ -225,6 +251,21 @@ try {
 	check("installUpdate: downloads, verifies, swaps and asks for a restart", final?.state === "ready-restart" && final.latestVersion === "1.4.2", JSON.stringify(final));
 	check("installUpdate: the app tree now runs the new code", readFileSync(path.join(appTree2, "hub", "accounts-app.mjs"), "utf8") === 'console.log("app 1.4.2");\n' && readFileSync(path.join(appTree2, "VERSION"), "utf8").trim() === "1.4.2");
 	check("installUpdate: staging cleaned up, backup kept", !existsSync(path.join(updatesDir2, "staging-1.4.2")) && existsSync(path.join(updatesDir2, "backup-1.0.0")));
+
+	/* ---------- the one-click flow against the real release shape (the v0.1.0 -> v0.1.1 failure) ---------- */
+	const appTree3 = path.join(tmp, "installed-app-3");
+	makeAppTree(appTree3, "1.0.0");
+	const updatesDir3 = path.join(tmp, "updates-3");
+	await checkUpdate({ apiUrl: `${base}/release-real.json`, currentVersion: "1.0.0" });
+	installUpdate({ updatesDir: updatesDir3, appRoot: appTree3, oldVersion: "1.0.0" });
+	let finalReal = null;
+	for (let i = 0; i < 200 && !finalReal; i++) {
+		await pause(100);
+		const s = updateStatus();
+		if (s.state === "ready-restart" || s.state === "error") finalReal = s;
+	}
+	check("installUpdate: the real release shape installs end to end", finalReal?.state === "ready-restart" && finalReal.latestVersion === "1.6.0", JSON.stringify(finalReal));
+	check("installUpdate: the real-shape update swapped the app tree", readFileSync(path.join(appTree3, "VERSION"), "utf8").trim() === "1.6.0");
 } finally {
 	if (lockProc) { try { lockProc.kill(); } catch {} }
 	try { rmSync(tmp, { recursive: true, force: true }); } catch {}

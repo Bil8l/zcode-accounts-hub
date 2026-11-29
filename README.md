@@ -120,7 +120,7 @@ The window closes its background server about a minute after you close it.
 | `hub/static/rank.js` | Which account to use next: the one-time grant that ends soonest first, then most tokens at risk, then most % left. Drives the "Use first" sort (the default) and the "Next up" tag; plain data in, so automatic account switching can reuse it |
 | `hub/tools/test-rank.mjs` | Quick assertions for that order (`node hub/tools/test-rank.mjs`) |
 | `hub/tools/test-updater-bundle.mjs` | The updater against the macOS bundle layout, headless on every platform: the swap replaces only the app tree while the launcher and the embedded Node runtime stay byte for byte, the next launch runs the new version, a failed swap rolls back |
-| `hub/tools/test-macos-bundle.mjs` | The full bundle smoke test (gated, `ZCA_MACOS_BUNDLE_FULL=1`): builds the bundles, extracts one, launches the embedded node, checks the launcher's node resolution and runs the updater against a copy of the real bundle. CI runs it on macos-latest | |
+| `hub/tools/test-macos-bundle.mjs` | The full bundle smoke test (gated, `ZCA_MACOS_BUNDLE_FULL=1`): builds the bundles, extracts one, launches the embedded node, checks the launcher's node resolution and runs the updater against a copy of the real bundle. CI runs it on macos-latest |
 | `hub/safe-remove.mjs` | Deletes an account folder without following links |
 | `hub/screenshot.mjs` | Renders the app in demo mode and saves a PNG of every tab in dark and light (`node hub/screenshot.mjs <outDir> [--expand] [--login]`) |
 | `hub/acp-smoke.mjs`, `hub/trace-proxy.mjs` | Test tools (one-prompt client, message recorder) |
