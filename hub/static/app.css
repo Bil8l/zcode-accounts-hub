@@ -335,7 +335,10 @@ code { font-family: var(--font-mono); }
 .row-name { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
 .row-name > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Last use after the name: the name gives way first, these never shrink. */
-.row-name > .tag-live { flex: none; }
+.row-name > .tag-live, .row-name > .tag-next { flex: none; }
+.tag-next { color: var(--fg); font-weight: 600; }
+/* Read by screen readers, not shown. */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 /* "used … ago" gives way well before the name does (shrink weight 4), and never spills onto the status. */
 .row-name > .row-used { flex: 0 4 auto; }
 .tag-live { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }

@@ -22,8 +22,13 @@ export function demoState(now = Date.now()) {
 	const GENTLE = 0.015; // fraction per hour the ordinary daily balances burn
 	const FAST = 0.15; // acct-demo-low's GLM-5.4 burns ten times faster today
 	const weekendEnd = sec(now + 62 * H);
+	// Stock's grant ends before Lev's, so "Use first" puts it on top although
+	// Lev has more tokens at risk: the grant that ends first is used first.
+	// At Stock's pace (5M/h) 55 h still uses all 230M, so it stays "on pace".
+	// Lev keeps the higher % left, so "Most left" and "Use first" differ.
+	const stockGrantEnd = sec(now + 55 * H);
 	const startPlanEnd = sec(now + 30 * H);
-	const bal = (id, model, planName, period, total, remaining, priority) => ({
+	const bal = (id, model, planName, period, total, remaining, priority, end = weekendEnd) => ({
 		id,
 		model,
 		planName,
@@ -32,8 +37,8 @@ export function demoState(now = Date.now()) {
 		total,
 		used: total - remaining,
 		remaining,
-		periodEnd: period === "daily" ? nextRefill : weekendEnd,
-		expiresAt: period === "daily" ? nextRefill : weekendEnd,
+		periodEnd: period === "daily" ? nextRefill : end,
+		expiresAt: period === "daily" ? nextRefill : end,
 	});
 	const accounts = [
 		{
@@ -59,8 +64,8 @@ export function demoState(now = Date.now()) {
 			tree: "C:\\Users\\demo\\.zcode-accounts\\acct-demo-stock\\.zcode",
 			ok: true,
 			user: { id: "u-stock", name: "Stock B_First", email: "stock.demo@example.com" },
-			plans: [{ name: "ZCODE WEEKEND BUILD", endsAt: weekendEnd }],
-			balances: [bal("b4", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 250_000_000, 101)],
+			plans: [{ name: "ZCODE WEEKEND BUILD", endsAt: stockGrantEnd }],
+			balances: [bal("b4", "GLM-5.3-Flash", "ZCODE WEEKEND BUILD", "one_time", 300_000_000, 230_000_000, 101, stockGrantEnd)],
 			t3: { connected: true, instanceId: "zcodeAcct_demo_stock", displayName: "ZCode · Stock B_First", enabled: true, ours: true },
 		},
 		{
