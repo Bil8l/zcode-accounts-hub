@@ -459,6 +459,13 @@ code { font-family: var(--font-mono); }
 .conn-mail { color: var(--fg-2); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conn-t3 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); font-size: var(--fs-xs); }
 .conn-t3-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* ZCode · Auto: the card above the per-account ones; its mail line is a sentence, so it wraps. */
+.auto-card { margin-bottom: var(--s3); }
+.auto-card .conn-mail { white-space: normal; }
+.auto-avatar { background: var(--accent-soft); color: var(--accent); }
+.auto-log { margin: var(--s2) 0 0; padding: 0; list-style: none; font-size: var(--fs-xs); color: var(--fg-2); }
+.auto-log li { display: flex; gap: var(--s2); padding: 2px 0; }
+.auto-log-t { flex: none; min-width: 3.5em; color: var(--fg-3); font-variant-numeric: tabular-nums; }
 details { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
 summary { display: flex; align-items: center; gap: 6px; width: fit-content; color: var(--fg-2); font-size: var(--fs-xs); cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }

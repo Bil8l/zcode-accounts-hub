@@ -12,7 +12,7 @@ import path from "node:path";
 const dir = mkdtempSync(path.join(os.tmpdir(), "zca-t3-"));
 const file = path.join(dir, "settings.json");
 process.env.ZCA_T3_SETTINGS = file;
-const { t3Status, connectAccount, disconnectAccount } = await import("../t3-connect.mjs");
+const { t3Status, connectAccount, disconnectAccount, autoStatus, connectAuto, disconnectAuto, AUTO_ID } = await import("../t3-connect.mjs");
 
 const BRIDGE = "C:\\npm\\node_modules\\zcode-acp-server\\dist\\index.js";
 const MAIN = { key: "main", isMain: true, tree: path.join(os.homedir(), ".zcode") };
@@ -62,6 +62,26 @@ try {
 	connectAccount(OTHER, { ...opts, displayName: "ZCode · other" });
 	check("a regular account connects to its own provider", t3Status([OTHER])["acct-1"].instanceId === "zcodeAcct_acct-1");
 	check("connecting another account doesn't touch the built-in", read().providerInstances.acpRegistry_local_acp.enabled === false);
+
+	/* ZCode · Auto: its own provider, never taken for the main account's bridge */
+	const AUTO_SCRIPT = "C:\\Users\\me\\AppData\\Roaming\\t3code-zcode-patch\\hub\\auto-bridge.mjs";
+	check("Auto starts out not connected", autoStatus().connected === false);
+	connectAuto({ script: AUTO_SCRIPT, zcodeBin: "zcode.cjs" });
+	json = read();
+	const auto = json.providerInstances[AUTO_ID];
+	check("Connect Auto adds a provider that runs the switcher", auto?.enabled === true && auto.config.commandArgs[0] === AUTO_SCRIPT && auto.displayName === "ZCode · Auto");
+	check("the Auto provider sets no ZCODE_HOME (the switcher picks it)", !auto.environment.some((e) => e.name === "ZCODE_HOME"));
+	check("Auto is not mistaken for the main account's bridge", t3Status([MAIN]).main.connected === false && t3Status([MAIN]).main.instanceId === undefined);
+	connectAccount(MAIN, opts);
+	disconnectAccount(MAIN);
+	check("connecting and disconnecting the main account leaves Auto on", read().providerInstances[AUTO_ID]?.enabled === true);
+	json = read();
+	json.favorites = [...(json.favorites ?? []), { provider: AUTO_ID }];
+	write(json);
+	disconnectAuto();
+	json = read();
+	check("Disconnect Auto removes it and its favorite", !json.providerInstances[AUTO_ID] && !json.favorites.some((f) => f.provider === AUTO_ID));
+	check("Disconnect Auto leaves the account providers alone", json.providerInstances["zcodeAcct_acct-1"]?.enabled === true);
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

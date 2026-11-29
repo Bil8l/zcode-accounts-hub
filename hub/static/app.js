@@ -660,6 +660,32 @@ function connectCardHtml(a) {
 </section>`;
 }
 
+/* ---------- "ZCode · Auto": one provider that picks the account per chat ---------- */
+/** One line of the switch log, newest first: [time, text]. */
+function autoLogText(e) {
+	const when = fmtWhen(e.t);
+	if (e.event === "pick") return [when, `New chat on ${e.acct ? nameOf(e.acct) : e.name}`];
+	if (e.event === "used-up") return [when, `${e.acct ? nameOf(e.acct) : e.name} used up. ${e.next ? `Next chats go to ${nameOf(e.next)}` : "No other account left"}`];
+	if (e.event === "none") return [when, "No account could take a new chat"];
+	return [when, "Couldn't start"];
+}
+function autoCardHtml() {
+	const auto = state.data.auto ?? { connected: false };
+	const status = auto.connected ? `Connected${auto.enabled === false ? " (off in T3 Code)" : ""}` : "Not in T3 Code";
+	const btn = auto.connected
+		? `<button class="btn" type="button" data-act="auto-disconnect"><span class="btn-label">Disconnect</span></button>`
+		: `<button class="btn btn-primary" type="button" data-act="auto-connect"><span class="btn-label">Connect to T3 Code</span></button>`;
+	const log = (auto.log ?? []).map(autoLogText);
+	const logHtml = log.length
+		? `<details><summary>Recent switches</summary><ul class="auto-log">${log.map(([t, text]) => `<li><span class="auto-log-t">${esc(t)}</span>${esc(text)}</li>`).join("")}</ul></details>`
+		: "";
+	return `<section class="card auto-card">
+<div class="conn-head"><span class="avatar avatar-lg auto-avatar" aria-hidden="true">A</span><div class="conn-who"><div class="conn-name"><span>ZCode · Auto</span></div><div class="conn-mail">Each new chat runs on the "Next up" account. When one runs out, the next message moves on.</div></div></div>
+<div class="conn-t3"><span class="conn-t3-text">${esc(status)}</span>${btn}</div>
+${logHtml}
+</section>`;
+}
+
 /* ---------- DOM patching ---------- */
 const nodeFrom = (html) => { const t = document.createElement("template"); t.innerHTML = html; return t.content.firstElementChild; };
 /** innerHTML, but only when the HTML really changed. */
@@ -734,7 +760,7 @@ function animateValues(root) {
  * icon slot of every action button so its width never jumps. */
 function afterMount(root) {
 	animateValues(root);
-	for (const btn of root.querySelectorAll("[data-act='connect'], [data-act='disconnect']")) {
+	for (const btn of root.querySelectorAll("[data-act='connect'], [data-act='disconnect'], [data-act='auto-connect'], [data-act='auto-disconnect']")) {
 		zcaMotion.buttonState(btn, "idle");
 	}
 }
@@ -773,7 +799,12 @@ function renderAccounts() {
 	}
 }
 function renderConnect() {
-	if (!state.data) { connectCache.clear(); $("connect-list").innerHTML = loadingHtml(); return; }
+	if (!state.data) { connectCache.clear(); patch($("auto-card"), ""); $("connect-list").innerHTML = loadingHtml(); return; }
+	const autoHtml = autoCardHtml();
+	if ($("auto-card").__html !== autoHtml) {
+		patch($("auto-card"), autoHtml);
+		afterMount($("auto-card"));
+	}
 	const items = state.data.accounts.filter((a) => a.user?.id && !a.duplicateOf);
 	if (!items.length) { connectCache.clear(); $("connect-list").innerHTML = `<div class="empty">Nothing to connect yet.</div>`; return; }
 	patchList($("connect-list"), items, connectCardHtml, connectCache);
@@ -826,28 +857,33 @@ async function runAction(btn) {
 		return;
 	}
 	const a = state.data?.accounts.find((x) => x.key === key);
-	if (act === "connect" || act === "disconnect") {
+	if (["connect", "disconnect", "auto-connect", "auto-disconnect"].includes(act)) {
 		// Spinner on the button; a successful connect morphs it into a check
 		// and only then the row/T3 status updates.
+		const auto = act.startsWith("auto-");
+		const connecting = act.endsWith("connect") && !act.endsWith("disconnect");
+		const who = auto ? "ZCode · Auto" : `ZCode · ${accountName(a)}`;
 		btn.disabled = true;
 		zcaMotion.buttonState(btn, "loading");
 		const label = btn.querySelector(".btn-label");
-		label.textContent = act === "connect" ? "Connecting…" : "Disconnecting…";
-		const r = await api(`/api/${act}?key=${encodeURIComponent(key)}`, { method: "POST" }).catch((err) => ({ error: String(err) }));
+		label.textContent = connecting ? "Connecting…" : "Disconnecting…";
+		const url = auto ? `/api/auto/${connecting ? "connect" : "disconnect"}` : `/api/${act}?key=${encodeURIComponent(key)}`;
+		const r = await api(url, { method: "POST" }).catch((err) => ({ error: String(err) }));
 		if (r.error) {
 			zcaMotion.toast(r.error, { kind: "error" });
 			zcaMotion.buttonState(btn, "idle");
-			label.textContent = act === "connect" ? "Connect to T3 Code" : "Disconnect";
+			label.textContent = connecting ? "Connect to T3 Code" : "Disconnect";
 			btn.disabled = false;
 			return;
 		}
-		if (act === "connect") {
+		if (connecting) {
 			await zcaMotion.spinnerToCheck(btn); // loading → check morph → idle
-			zcaMotion.toast(`Connected to T3 Code as ZCode · ${accountName(a)}`, { kind: "success" });
+			zcaMotion.toast(`Connected to T3 Code as ${who}`, { kind: "success" });
 		} else {
 			await pause(600); // the spinner stays long enough to register
-			zcaMotion.toast(`Disconnected ${accountName(a)} from T3 Code`, { kind: "info" });
+			zcaMotion.toast(`Disconnected ${auto ? who : accountName(a)} from T3 Code`, { kind: "info" });
 		}
+		if (auto) patch($("auto-card"), ""); // rebuild the card from the fresh answer
 	} else if (act === "remove") {
 		btn.disabled = true;
 		btn.textContent = "Removing…";
