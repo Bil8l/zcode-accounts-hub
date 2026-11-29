@@ -82,6 +82,14 @@ try {
 	json = read();
 	check("Disconnect Auto removes it and its favorite", !json.providerInstances[AUTO_ID] && !json.favorites.some((f) => f.provider === AUTO_ID));
 	check("Disconnect Auto leaves the account providers alone", json.providerInstances["zcodeAcct_acct-1"]?.enabled === true);
+
+	/* The node command T3 Code starts (macOS needs an absolute path there) */
+	connectAccount(OTHER, { ...opts, executable: "/opt/homebrew/bin/node" });
+	check("Connect writes the given node command into T3's settings", read().providerInstances["zcodeAcct_acct-1"].config.commandPath === "/opt/homebrew/bin/node");
+	connectAuto({ script: AUTO_SCRIPT, zcodeBin: "zcode.cjs", executable: "/usr/local/bin/node" });
+	check("Connect Auto writes the given node command too", read().providerInstances[AUTO_ID].config.commandPath === "/usr/local/bin/node");
+	connectAccount(OTHER, opts);
+	check("without one it stays plain \"node\"", read().providerInstances["zcodeAcct_acct-1"].config.commandPath === "node");
 } finally {
 	rmSync(dir, { recursive: true, force: true });
 }

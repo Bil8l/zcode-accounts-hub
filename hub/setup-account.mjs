@@ -9,8 +9,9 @@
  *
  * Idempotent. Never writes to the main ~/.zcode tree. What it does:
  *  1. Shares the main tree's agents, skills, MCP config and CLI agents/plugins
- *     via directory junctions, so subagents and skills are identical on every
- *     account and never drift. Junctions need no admin rights on Windows.
+ *     via directory links (junctions on Windows, symlinks on macOS), so
+ *     subagents and skills are identical on every account and never drift.
+ *     Junctions need no admin rights on Windows.
  *  2. Copies small settings files once (CLI config, agent enablement, AGENTS.md).
  *  3. Copies telemetry-state.json: the Start Plan balance endpoint requires a
  *     device id, and every account really runs on this same machine, so the
@@ -29,7 +30,9 @@ if (!accountDir) {
 }
 const MAIN = path.join(os.homedir(), ".zcode");
 const TREE = path.join(path.resolve(accountDir), ".zcode");
-if (path.resolve(TREE).toLowerCase() === path.resolve(MAIN).toLowerCase()) {
+// Windows paths compare case-insensitively; macOS keeps the case as given.
+const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+if (norm(TREE) === norm(MAIN)) {
 	console.error("refusing: that is the main ZCode tree");
 	process.exit(2);
 }
@@ -70,7 +73,7 @@ for (const rel of SHARED_DIRS) {
 		continue;
 	}
 	mkdirSync(path.dirname(dst), { recursive: true });
-	symlinkSync(src, dst, "junction");
+	symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
 	console.log(`shared      ${rel} -> main`);
 }
 
