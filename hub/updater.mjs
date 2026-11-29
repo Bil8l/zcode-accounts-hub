@@ -125,12 +125,15 @@ function httpFor(url) {
 	throw new Error("Update sources must use https");
 }
 
+// agent: false: one fresh connection per request. The updater makes only a few
+// calls per operation, and a reused idle socket can be reset under it
+// (ECONNRESET), which CI caught as a crash and a real update would too.
 function get(url, { timeoutMs = API_TIMEOUT_MS, headers = {}, redirects = 0 } = {}) {
 	return new Promise((resolve, reject) => {
 		if (redirects > 5) return reject(new Error("Too many redirects"));
 		let req;
 		try {
-			req = httpFor(url).get(url, { headers: { "User-Agent": UA, ...headers } }, (res) => {
+			req = httpFor(url).get(url, { agent: false, headers: { "User-Agent": UA, ...headers } }, (res) => {
 				onResponse(res);
 			});
 		} catch (e) {
