@@ -14,7 +14,7 @@ const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const FILES = [
 	"accounts-app.html", "accounts-app.mjs", "t3-connect.mjs", "labels.mjs", "demo-data.mjs", "settings.mjs", "usage.mjs",
 	"tray.ps1", "ZCode Accounts.vbs", "balance-probe.mjs", "safe-remove.mjs", "setup-account.mjs", "screenshot.mjs",
-	"static/app.js", "static/app.css", "static/forecast.js",
+	"static/app.js", "static/app.css", "static/forecast.js", "static/rank.js",
 	"../README.md",
 ];
 const BAD = /[—–“”‘’]/;

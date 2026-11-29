@@ -246,20 +246,27 @@ try {
 	await navigate();
 
 	/* 2. sort & filter */
-	const QUOTA_ORDER = ["acct-demo-stock", "main", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	// The chip check above clicked sorts, which saves one: start this section with nothing saved.
+	await evalJs(`localStorage.removeItem("sort")`);
+	await navigate();
+	// Use first (the default): Stock's grant ends first (55 h) so it leads although Lev
+	// (62 h) has more tokens that would expire unused and more % left; daily-only Mira next; no-plan last.
+	const USE_ORDER = ["acct-demo-stock", "main", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	const order0 = await evalJs(rows());
-	check("default sort 'Most quota left' (stock 83.3% > main 80% > low 8%)", JSON.stringify(order0.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(order0));
-	check("accounts without balances sort last", order0.slice(3).every((k) => ["acct-demo-empty", "acct-demo-out", "acct-demo-dup"].includes(k)), JSON.stringify(order0.slice(3)));
 	const pressedSort = () => evalJs(`[...document.querySelectorAll('#sort-seg [aria-pressed="true"]')].map(b => b.dataset.sort)`);
 	const sortBy = async (key) => { await evalJs(`document.querySelector('#sort-seg [data-sort="${key}"]').click()`); await sleep(100); };
-	check("sort is a row of buttons, 'Most left' pressed by default", JSON.stringify(await pressedSort()) === '["quota"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
-	check("'Least left' and 'Runs out first' are gone", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"], #sort-seg [data-sort="runout"]')`));
-	// Use first: Lev is the only account with tokens that would expire unused; the rest follow most % left, no-plan last.
-	const USE_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
-	await sortBy("use");
-	check("use-first sort puts the 'expire unused' account on top", JSON.stringify(await evalJs(rows())) === JSON.stringify(USE_ORDER), JSON.stringify(await evalJs(rows())));
+	check("sort is a row of buttons, 'Use first' pressed by default", JSON.stringify(await pressedSort()) === '["use"]' && (await evalJs(`document.querySelectorAll('#sort-seg .seg-btn').length`)) === 4);
+	check("default 'Use first': the grant that ends soonest leads, not the one with most at risk", JSON.stringify(order0) === JSON.stringify(USE_ORDER), JSON.stringify(order0));
 	check("the use-first button reads 'Use first'", (await evalJs(`document.querySelector('#sort-seg [data-sort="use"]').textContent`)) === "Use first");
-	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["use"]', JSON.stringify(await pressedSort()));
+	const nextUpRows = () => evalJs(`[...document.querySelectorAll('#acct-list .tag-next')].map(t => t.closest('.acct').dataset.acct)`);
+	check("exactly one 'Next up' tag, on the top 'Use first' account", JSON.stringify(await nextUpRows()) === '["acct-demo-stock"]', JSON.stringify(await nextUpRows()));
+	check("'Least left' and 'Runs out first' are gone", await evalJs(`!document.querySelector('#sort-seg [data-sort="least"], #sort-seg [data-sort="runout"]')`));
+	const QUOTA_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
+	await sortBy("quota");
+	const orderQ = await evalJs(rows());
+	check("'Most left' sort (main 80% > stock 76.7% > low 8%)", JSON.stringify(orderQ.slice(0, 3)) === JSON.stringify(QUOTA_ORDER.slice(0, 3)), JSON.stringify(orderQ));
+	check("accounts without balances sort last", orderQ.slice(3).every((k) => ["acct-demo-empty", "acct-demo-out", "acct-demo-dup"].includes(k)), JSON.stringify(orderQ.slice(3)));
+	check("only the clicked sort button is pressed", JSON.stringify(await pressedSort()) === '["quota"]', JSON.stringify(await pressedSort()));
 	// Recently used: Lev (in use, 40 s) > Stock (in use, 2 min) > Mira (used 25 min ago) > never used, by name.
 	const RECENT_ORDER = ["main", "acct-demo-stock", "acct-demo-low", "acct-demo-out", "acct-demo-empty", "acct-demo-dup"];
 	await sortBy("recent");

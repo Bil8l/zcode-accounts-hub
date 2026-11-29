@@ -42,7 +42,7 @@ const state = {
 	offline: false, // the last load failed
 	expanded: new Set(), // keys of the open rows
 	login: { state: "idle" }, // last /api/login/status answer
-	sort: "quota", // a key of SORTS: "quota" most % left · "use" use first · "recent" recently used · "name"
+	sort: "use", // a key of SORTS: "use" use first (rank.js) · "quota" most % left · "recent" recently used · "name"
 	hideNoPlan: false, // hide accounts without balances
 	range: "day", // chart range: "day" (last 24 h) or "week" (7 days)
 	renaming: null, // key of the account whose nickname editor is open
@@ -196,28 +196,37 @@ function summaryData() {
 /* ---------- sort & filter ---------- */
 /** The account's best % left across balances (what "Ready / Low / Used up" uses). Accounts without balances rank last. */
 const bestFrac = (a) => { const list = balancesOf(a); return list.length ? Math.max(...list.map(frac)) : -1; };
-/** Each sort compares precomputed keys { frac, expiring, useRank, usedAt, name } (see sortedAccounts). */
+/** Each sort compares precomputed keys { frac, use, useRank, usedAt, name } (see sortKeys). */
 const SORTS = {
 	quota: (x, y) => y.frac - x.frac,
-	// The account to use next: most tokens that would expire unused (the "expire unused" row hint), then most % left.
-	use: (x, y) => y.expiring - x.expiring || y.frac - x.frac,
+	// The account to use next (rank.js): the grant that expires soonest, then most tokens that would expire unused, then most % left.
+	use: (x, y) => window.zcaRank.compareUse(x.use, y.use),
 	// In use first, then most recently used, then never used.
 	recent: (x, y) => y.useRank - x.useRank || y.usedAt - x.usedAt,
 	name: (x, y) => x.name.localeCompare(y.name),
 };
-/** The accounts tab list, sorted per the toolbar; ties always break by name. */
-function sortedAccounts() {
-	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
-	// Keys are computed once per account: the forecast re-reads the whole history on every call.
-	const keys = new Map(list.map((a) => [a, {
+/** Sort keys for every account, computed once per render: the forecast re-reads the whole history on every call. */
+function sortKeys(accounts) {
+	const now = Date.now();
+	return new Map(accounts.map((a) => [a, {
 		frac: bestFrac(a),
-		expiring: state.sort === "use" ? expiringTokens(a) : 0,
+		use: window.zcaRank.useKey(a, accountProblem(a) ? 0 : expiringTokens(a), now),
 		useRank: a.lastUsed?.inUse ? 2 : a.lastUsed ? 1 : 0,
 		usedAt: a.lastUsed?.at ?? 0,
 		name: accountName(a),
 	}]));
-	const by = SORTS[state.sort] ?? SORTS.quota;
-	return list.sort((x, y) => by(keys.get(x), keys.get(y)) || keys.get(x).name.localeCompare(keys.get(y).name) || x.key.localeCompare(y.key));
+}
+const byThenName = (by, keys) => (x, y) => by(keys.get(x), keys.get(y)) || keys.get(x).name.localeCompare(keys.get(y).name) || x.key.localeCompare(y.key);
+/** Key of the account to use next, whatever the list is sorted by (the "Next up" tag); null when none can take work. */
+let nextUpKey = null;
+/** The accounts tab list, sorted per the toolbar; ties always break by name. Also sets nextUpKey. */
+function sortedAccounts() {
+	const keys = sortKeys(state.data.accounts);
+	// By name first, so a tie goes to the same account the "Use first" list puts on top.
+	const byName = state.data.accounts.slice().sort(byThenName(SORTS.name, keys));
+	nextUpKey = window.zcaRank.nextUp(byName.map((a) => [a, keys.get(a).use]))?.key ?? null;
+	const list = state.data.accounts.filter((a) => !state.hideNoPlan || balancesOf(a).length);
+	return list.sort(byThenName(SORTS[state.sort] ?? SORTS.use, keys));
 }
 
 /* ---------- chart series: a color per model, a dash per extra balance of that model ---------- */
@@ -499,6 +508,10 @@ function barsHtml(a) {
 	return `<span class="bars">${bars}</span>`;
 }
 
+/** On the account the "Use first" order puts on top, whatever the list is sorted by. */
+const NEXT_UP_REASON = "use this account next, it heads the Use first order";
+const NEXT_UP_TAG = `<span class="tag tag-next" title="${NEXT_UP_REASON}">Next up<span class="sr-only">: ${NEXT_UP_REASON}</span></span>`;
+
 /** A collapsed row is one real <button>; the details below it only exist while it is open. */
 function rowHtml(a) {
 	const open = state.expanded.has(a.key);
@@ -510,7 +523,7 @@ function rowHtml(a) {
 <button class="row" type="button" data-key="${esc(a.key)}" aria-expanded="${open}" aria-controls="${bodyId}">
 <span class="avatar${a.user?.id ? "" : " is-off"}" data-c="${avatarColor(a)}" aria-hidden="true">${initial(name)}</span>
 <span class="row-main">
-<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${usedHtml(a)}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
+<span class="row-head"><span class="row-name"><span${a.label ? ` title="${esc(orig)}"` : ""}>${esc(name)}</span>${a.key === nextUpKey ? NEXT_UP_TAG : ""}${usedHtml(a)}</span>${statusHtml(accountStatus(a))}${hint ? `<span class="row-hint">${esc(hint)}</span>` : ""}</span>
 ${barsHtml(a)}
 </span>
 <span class="chev" aria-hidden="true">${ICON_CHEV}</span>
