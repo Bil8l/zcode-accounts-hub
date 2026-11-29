@@ -980,7 +980,15 @@ server.listen(PORT, "127.0.0.1", () => {
 		readAccounts(true).catch(() => {}); // first reading; it schedules the next one
 		if (settings.startWithWindows) setStartWithWindows(true).catch(() => {}); // keep the Run value pointing at this copy
 	}
-	if (!NO_OPEN) openWindow();
+	if (process.env.ZCA_UPDATER_RESTART === "1") {
+		// Self-update handover: the window that pressed Restart is still open and
+		// pointed at this port, and its page reloads itself once this server is up
+		// (restartAppFlow in the page). Opening another window here is what left
+		// two of them on screen after every update.
+		windowOpened = true;
+	} else if (!NO_OPEN) {
+		openWindow();
+	}
 	syncTray();
 	setInterval(() => {
 		if (standby && Date.now() - standby.startedAt > WARM_MAX_MS) dropStandby();
