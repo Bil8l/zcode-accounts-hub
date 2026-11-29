@@ -68,6 +68,7 @@ function findEdge() {
 		"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
 		"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 		path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Edge", "Application", "msedge.exe"),
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 	].filter(Boolean);
 	for (const c of candidates) if (existsSync(c)) return c;
 	throw new Error("Microsoft Edge not found; install Edge or edit findEdge() in build-icon.mjs");

@@ -4,12 +4,38 @@
 
 Tools that run several ZCode (Z.AI) accounts side by side in T3 Code, plus the
 patches that make the `zcode-acp-server` bridge work well with T3 Code.
+Runs on Windows and macOS.
 
 ## Open the app
+
+**Windows**
 
 - **Desktop:** double-click **ZCode Accounts**.
 - **Start menu:** type "ZCode Accounts".
 - **Terminal:** `node hub\accounts-app.mjs`
+
+**macOS**
+
+Needs Node.js (nodejs.org), the ZCode desktop app, and
+`npm install -g zcode-acp-server`. Then:
+
+- **Finder:** double-click **ZCode Accounts.command** in the `hub` folder.
+- **Terminal:** `node hub/accounts-app.mjs`
+
+The first run may ask macOS to confirm opening a file that came from the
+internet (right-click, Open). Two settings read differently on macOS:
+
+- "Keep running" keeps the server checking quotas after the window closes
+  (there is no tray icon on macOS); opening the .command again brings the
+  window back.
+- "Start at login" installs a LaunchAgent
+  (`~/Library/LaunchAgents/com.zcode.accounts-hub.plist`) that starts the app
+  in the background at sign-in; turning it off removes the plist.
+
+Everything else (accounts, sign-in, T3 Code providers, the ZCode · Auto
+switcher) works the same on both platforms. Account folders on macOS share
+subagents and skills with `~/.zcode` through symlinks instead of Windows
+junctions.
 
 A small window opens with three tabs:
 
@@ -58,11 +84,13 @@ The window closes its background server about a minute after you close it.
 | `hub/static/app.css`, `hub/static/app.js` | The window's styles and UI logic, served at `/static/...` (the server injects the API token into the HTML) |
 | `hub/balance-probe.mjs` | Reads one account's identity and plan balances |
 | `hub/accounts.mjs` | Finds the signed-in accounts and probes their balances (shared by the app and the switcher) |
+| `hub/paths.mjs` | Where the bridge, the ZCode CLI and the node command T3 Code starts live on this platform (Windows or macOS) |
 | `hub/auto-bridge.mjs` | The "ZCode · Auto" switcher T3 Code runs per chat |
 | `hub/auto-pick.mjs`, `hub/used-up.mjs`, `hub/quota-error.mjs` | Its parts: which account, which are used up and until when, whether an error is a quota stop (the bridge's own classifier) |
 | `hub/tools/test-auto-pick.mjs`, `hub/tools/test-auto-bridge.mjs` | Their tests (the second runs the switcher end to end with a stand-in bridge) |
 | `hub/setup-account.mjs` | Prepares a new account folder (shared links, 1M context rules) |
 | `hub/t3-connect.mjs` | Adds/removes a provider in T3 Code's `settings.json` |
+| `hub/ZCode Accounts.command` | macOS launcher: starts the app in the background and opens its window |
 | `hub/labels.mjs` | Account nicknames in `~/.zcode-accounts/labels.json` (atomic temp-file + rename writes) |
 | `hub/static/forecast.js` | Burn-rate forecast math for one balance (shared by the app's front end and the tests) |
 | `hub/tools/test-forecast.mjs` | Quick assertions for the forecast math (`node hub/tools/test-forecast.mjs`) |

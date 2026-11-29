@@ -1,6 +1,6 @@
 // Run with ZCODE_HOME=<tree> (or unset for the main ~/.zcode). Prints identity, models, balance.
-const D = "file:///C:/Users/Workstation/AppData/Roaming/npm/node_modules/zcode-acp-server/dist/";
-process.env.ZCODE_BIN ??= "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
+import { BRIDGE_DIST_URL as D, ZCODE_BIN } from "./paths.mjs";
+process.env.ZCODE_BIN ??= ZCODE_BIN;
 const { readCredentialStoreSync } = await import(D + "backend/credential-store.js");
 const { builtinProviderEnv } = await import(D + "backend/resolve.js");
 const { queryStartPlan } = await import(D + "quota/startplan.js");

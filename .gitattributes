@@ -6,6 +6,10 @@
 *.mjs text eol=lf
 *.ps1 text eol=crlf
 
+# The macOS launcher must keep Unix line endings on every checkout.
+*.command text eol=lf
+*.sh text eol=lf
+
 # ---- Release zip ----
 # The Release workflow builds the release zip with `git archive`, which
 # includes tracked files only and leaves out everything marked export-ignore

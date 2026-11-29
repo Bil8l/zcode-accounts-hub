@@ -10,7 +10,8 @@
  *      or {"ok":false,"user":{...}|null,"error":"<kind>"}
  * Never prints tokens or keys.
  */
-const DIST = "file:///C:/Users/Workstation/AppData/Roaming/npm/node_modules/zcode-acp-server/dist/";
+import { BRIDGE_DIST_URL as DIST } from "./paths.mjs";
+
 const BALANCE_URL = "https://zcode.z.ai/api/v1/zcode-plan/billing/balance";
 const TIMEOUT_MS = 10_000;
 

@@ -21,8 +21,8 @@ export const MAIN_TREE = path.join(HOME, ".zcode");
 export const ACCOUNTS_ROOT = path.join(HOME, ".zcode-accounts");
 export const HISTORY_FILE = path.join(ACCOUNTS_ROOT, "usage-history.ndjson");
 export const HISTORY_DAYS = 8;
-export const BRIDGE = path.join(HOME, "AppData", "Roaming", "npm", "node_modules", "zcode-acp-server", "dist", "index.js");
-export const ZCODE_BIN = "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs";
+// Where the bridge and the ZCode CLI live on this computer (Windows or macOS): paths.mjs.
+export { BRIDGE, ZCODE_BIN } from "./paths.mjs";
 const PROBE = path.join(HERE, "balance-probe.mjs");
 
 /** Every signed-in account tree: [{ key, folder, tree, isMain }]. */
